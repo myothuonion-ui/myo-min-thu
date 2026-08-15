@@ -1,189 +1,210 @@
+import { GoogleGenAI } from '@google/genai';
+import { FlashcardContent, FlashcardType } from '../types';
 
-import { GoogleGenAI } from "@google/genai";
-import { FlashcardContent } from "../types";
-
-// --- MODEL CONFIGURATION ---
-// We define priority lists. If the first fails, we try the next.
-// Expanded list to handle Quota Exceeded (429) errors more robustly.
+// Models ordered with the user-verified latest flash-lite and flash models first
 const TEXT_MODELS = [
-    'gemini-3-flash-preview',  // Primary: Newest Flash
-    'gemini-3-pro-preview',    // Fallback 1: High Intelligence
-    'gemini-2.0-flash-exp',    // Fallback 2: Experimental (Often has separate quota)
-    'gemini-flash-latest'      // Fallback 3: Legacy Stable 1.5 Flash
+  'gemini-3.1-pro-preview',
+  'gemini-3.7-flash',
+  'gemini-3.5-flash-lite'
 ];
 
 const IMAGE_GEN_MODELS = [
-    'gemini-2.5-flash-image',       // Primary: Optimized for speed/cost
-    'gemini-3-pro-image-preview'    // Fallback: High quality
+  'gemini-2.5-flash-image',
+  'gemini-3.1-flash-image',
+  'gemini-2.5-pro',
+  'gemini-2.0-pro-exp-02-05',
+  'gemini-1.5-pro',
+  'gemini-flash-lite-latest',
+  'gemini-2.0-flash'
 ];
 
-const SYSTEM_INSTRUCTIONS = {
-  vocab: `
-You are a Korean Language Teacher helper for Myanmar students.
-Explain ONLY in Myanmar.
-Output strictly valid JSON.
+const SYSTEM_PROMPTS: Record<string, string> = {
+  vocab: `You are an expert EPS-TOPIK Exam Creator specializing in the New System (စနစ်သစ်) format.
+Create a vocabulary card.
+STRICT RULE: All meanings and explanations MUST be entirely in Myanmar language. Do not use English.
+CRITICAL RULE: All example sentences MUST be strongly related to workplace contexts (factory, construction, agriculture, safety, etc.).
 Format:
 {
   "type": "vocab",
-  "korean_word": "Korean Word",
-  "pronunciation": "Pronunciation",
-  "meaning_mm": "Meaning in Myanmar",
-  "example_kr": "Korean Example Sentence",
-  "example_mm": "Myanmar Translation",
-  "tip": "Optional tip in Myanmar"
-}
-`,
-  grammar: `
-You are an expert Korean Language Teacher for Myanmar students.
-Explain in natural, easy-to-understand Myanmar language (Burmese).
-Output strictly valid JSON.
-
-IMPORTANT INSTRUCTIONS:
-1. "meaning_mm":
-   - **STRICTLY DIRECT TRANSLATION ONLY**.
-   - **DO NOT** provide definitions or descriptions like "Topic marker" or "Subject particle".
-   - Example: If pattern is "은/는", output "ကတော့". Do NOT output "ခေါင်းစဉ်တပ်သည့်စကားလုံး".
-   - Example: If pattern is "고 싶다", output "ချင်သည်".
-   - **STRICTLY NO English text**.
-
-2. "usage_mm": 
-   - **GOAL**: Explanation must be **SHORT, CONCISE, and HIT THE POINT** (like a quick chat reply).
-   - **STRICT PROHIBITIONS**:
-     - **NO** formal intros like "ဤသဒ္ဒါပုံစံသည်..." or "ဤ grammar ပုံစံသည်..." (This grammar pattern is...).
-     - **NO** filler words.
-     - **NO** complicated linguistic terms.
-   - **CONTENT**:
-     1. **Meaning/Function**: Explain what it does directly. (e.g. "To express polite form", "To connect two actions").
-     2. **Connection Rule**: Explain connection with Noun/Verb and Patchim rules simply.
-        - Use simple terms: "အသတ်ပါလျှင်...", "အသတ်မပါလျှင်...".
-   - **TONE**: Natural, "Teacher explaining to student in a chat".
-   - **LENGTH**: **STRICTLY 2-3 Sentences**. Keep it very short.
-   - **EXAMPLE STYLE**: "N + 입니다/입니까? သည် N ကို ယဉ်ကျေးသောပုံစံဖြင့် ပြောဆိုရာတွင် သုံးသည်။ ပြောသည့်အခါ '입니다' ကိုသုံးပြီး၊ မေးသည့်အခါ '입니까?' ကို သုံးရမည်။ N နောက်တွင် တိုက်ရိုက်ကပ်သုံးပါ။"
-
-3. "examples": 
-   - Create 3 distinct, helpful examples.
-   - Korean sentences should be clear and natural.
-   - Myanmar translations should be simple and direct.
-
+  "korean_word": "Korean word",
+  "pronunciation": "Pronunciation in Korean (e.g. [발음])",
+  "meaning_mm": "Direct Myanmar meaning",
+  "example_kr": "Workplace-related Korean example sentence",
+  "example_mm": "Myanmar translation of the example",
+  "tip": "Optional usage note or context in Myanmar"
+}`,
+  grammar: `You are an expert EPS-TOPIK Exam Creator specializing in the New System (စနစ်သစ်) format.
+Create a grammar card.
+STRICT RULE: All meanings, usage rules, and translations MUST be entirely in Myanmar language. Do not use English.
+CRITICAL RULE: All example sentences MUST be strongly related to workplace contexts (factory, construction, agriculture, safety, etc.).
 Format:
 {
   "type": "grammar",
-  "pattern": "Grammar Pattern",
-  "meaning_mm": "Meaning in Myanmar (No English)",
-  "usage_mm": "Short, direct, chat-style explanation (Max 3 sentences)",
-  "structure": "Structure Formula (e.g. V + 고 싶다)",
+  "pattern": "Grammar pattern (e.g., -아/어서)",
+  "meaning_mm": "Myanmar meaning",
+  "usage_mm": "Usage rules in Myanmar",
+  "structure": "Structure (e.g., V + 아/어서)",
   "examples": [
-    { "kr": "Korean Sentence", "mm": "Myanmar Translation" }
+    { "kr": "Workplace-related Korean example 1", "mm": "Myanmar translation 1" },
+    { "kr": "Workplace-related Korean example 2", "mm": "Myanmar translation 2" },
+    { "kr": "Workplace-related Korean example 3", "mm": "Myanmar translation 3" }
   ]
-}
-`,
-  question_base: `
-You are a TOPIK Exam expert.
-Create a multiple choice question based on the input text or image.
-Output strictly valid JSON.
+}`,
+  blank: `You are a Master EPS-TOPIK Examiner.
+  TASK: Generate a highly realistic EPS-TOPIK "Fill-in-the-blank" (빈칸) question.
+  
+  CRITICAL INSTRUCTIONS:
+  1. SOURCE ANALYSIS (If text/image provided): Extract facts, rules, vocabulary. DO NOT hallucinate facts.
+  2. QUESTION FAMILY: Randomly select one:
+     - B1: Vocab/Collocation (약을 먹다, 기계를 작동하다)
+     - B2: Grammar/Particles (이/가, 에/에서, -아/어서, -지만)
+     - B3: Sentence Completion (Cause->Effect, Contrast)
+     - B4: Workplace/Safety (Factories, rules, machinery)
+     - B5: Practical Text (Notice, schedule with a blank)
+     - B6: Contextual Mini-Passage (2-4 sentences requiring context)
+  3. DISTRACTOR ENGINE (CRUCIAL): 
+     - Exactly 4 options. Only ONE is correct.
+     - NEVER use obviously impossible distractors (e.g., if answer is 'turned on', don't use 'ate').
+     - Distractors MUST be plausible (e.g., same grammatical form, similar meaning but contextually wrong, common learner mistakes).
+  4. DIFFICULTY: Medium-Hard EPS-TOPIK level. Do NOT use obscure TOPIK II academic words.
+  5. QUALITY GATE: Internally solve your own question. If 2 answers seem plausible, RE-WRITE IT.
+  
+  The question_text MUST contain a blank space formatted exactly as "--------".
+  NO EXPLANATION FIELD IS NEEDED.
+  
+  Output strictly in this JSON format:
+  {
+    "type": "blank",
+    "title": "빈칸에 들어갈 가장 알맞은 것을 고르십시오.",
+    "question_text": "The sentence or short paragraph containing the -------- blank.",
+    "options": [
+      { "id": 1, "text": "Option 1" },
+      { "id": 2, "text": "Option 2" },
+      { "id": 3, "text": "Option 3" },
+      { "id": 4, "text": "Option 4" }
+    ],
+    "correct_answer": "The exact text of the correct option"
+  }`,
+  reading: `You are a Master EPS-TOPIK Examiner.
+  TASK: Generate a highly realistic EPS-TOPIK Reading Comprehension (읽기) question.
+  
+  CRITICAL INSTRUCTIONS:
+  1. SOURCE ANALYSIS (If text/image provided): Extract facts, schedules, signs. If SOURCE_FAITHFUL, never invent unsupported facts.
+  2. QUESTION FAMILY: Randomly select one:
+     - R1: Signs/Notices (표지판, 경고문) -> meaning/rule
+     - R2: Practical Document (근무표, 영수증) -> combining facts
+     - R3: Graph/Table -> comparison, highest/lowest
+     - R4: Main Idea/Topic -> paraphrase
+     - R5: Same/Different Detail (이 글의 내용과 같은/다른 것을 고르십시오.)
+     - R6: Inference/Situation -> what to do next based on rule
+     - R7: Procedure/Sequence -> steps
+  3. DISTRACTOR ENGINE (CRUCIAL):
+     - Exactly 4 options. Only ONE is correct.
+     - For "Same/Different", build distractors systematically: change time, switch actor, reverse cause/effect.
+     - Do NOT make the correct answer obvious by copying a full sentence from the passage while making wrong answers unrelated. Use PARAPHRASING.
+  4. VERIFICATION: If it's a negative question (아닌 것/다른 것), double-check polarity. Check all numbers/times against the passage.
+  5. EXPLANATION: The explanation_mm MUST be entirely in Myanmar language, explaining why the answer is correct AND why distractors are wrong based on the passage.
+  
+  Output strictly in this JSON format:
+  {
+    "type": "reading",
+    "title": "다음 글을 읽고 물음에 답하십시오.",
+    "passage": "The reading passage, notice, or document description in Korean.",
+    "question_text": "The specific question (e.g., 이 글의 내용과 같은 것을 고르십시오.)",
+    "options": [
+      { "id": 1, "text": "Option 1" },
+      { "id": 2, "text": "Option 2" },
+      { "id": 3, "text": "Option 3" },
+      { "id": 4, "text": "Option 4" }
+    ],
+    "correct_answer": "The exact text of the correct option",
+    "explanation_mm": "Detailed explanation in Myanmar language."
+  }`,
+  line: `You are an expert EPS-TOPIK Exam Creator specializing in the New System (စနစ်သစ်) format.
+Create a grammar or particle check question using the underline format.
+CRITICAL RULE: Do NOT provide a passage or separate question text. The title IS the question: "다음 중 밑줄 친 부분이 맞는 것은 무엇입니까?".
+CRITICAL RULE: All 4 options MUST be complete Korean sentences.
+CRITICAL RULE: In EACH option, you MUST wrap a specific grammar point or particle in <u>...</u> (e.g., <u>가</u>, <u>오고</u>).
+CRITICAL RULE: 3 of the options must contain intentional grammar/particle mistakes that foreigners often make. Only 1 option must be perfectly correct.
+STRICT RULE: The explanation_mm MUST be entirely in Myanmar language. Do not use English.
 Format:
 {
-  "type": "question", 
-  "title": "Instruction text",
-  "passage": "Only for long reading texts",
-  "question_text": "Question or sentence with blank",
+  "type": "line",
+  "title": "다음 중 밑줄 친 부분이 맞는 것은 무엇입니까?",
+  "question_text": "",
   "options": [
-    { "id": 1, "text": "option 1" },
-    { "id": 2, "text": "option 2" },
-    { "id": 3, "text": "option 3" },
-    { "id": 4, "text": "option 4" }
+    { "id": 1, "text": "Incorrect sentence with <u>mistake</u>" },
+    { "id": 2, "text": "Correct sentence with <u>correct grammar</u>" },
+    { "id": 3, "text": "Incorrect sentence with <u>mistake</u>" },
+    { "id": 4, "text": "Incorrect sentence with <u>mistake</u>" }
   ],
-  "correct_answer": "correct answer text",
-  "explanation_mm": "explanation in myanmar"
-}
-`,
-  multi_meaning: `
-You are a Vocabulary List Generator for Myanmar students.
-The user will provide either a list of words, a topic, OR an image containing vocabulary.
-Your task is to extract or generate words and provide their Myanmar meanings.
-
-**INSTRUCTIONS:**
-1. **Title:** Generate a short, relevant title (e.g. "Food Vocabulary", "Page 12 Words", "Verb List").
-2. **Word List:** Extract ALL valid Korean words found in the input. 
-   - If the input is a list (e.g. "apple, banana"), translate them.
-   - If the input is an image, extract the vocabulary words shown.
-   - **Limit:** If there are more than 30 words, select the 30 most important ones.
-3. **Format:**
-   - Korean Word
-   - Myanmar Meaning (Direct & Clear). **STRICTLY NO ENGLISH**. Do not include English definitions in parentheses.
-
-Output strictly valid JSON.
+  "correct_answer": "The correct option text",
+  "explanation_mm": "Detailed explanation in Myanmar of why the 3 options are wrong and 1 is right."
+}`,
+  simple_line: `You are an expert EPS-TOPIK Exam Creator specializing in the New System (စနစ်သစ်) format.
+Create a grammar or particle check question using the underline format (optimized for Google Forms).
+CRITICAL RULE: The title IS the question: "다음 중 밑줄 친 부분이 맞는 것은 무엇입니까?".
+CRITICAL RULE: All 4 options MUST be complete Korean sentences with <u>...</u> wrapping the target grammar/particle.
+CRITICAL RULE: 3 of the options must contain intentional grammar/particle mistakes. Only 1 option must be perfectly correct.
+STRICT RULE: The explanation_mm MUST be entirely in Myanmar language. Do not use English.
+Format:
+{
+  "type": "simple_line",
+  "title": "다음 중 밑줄 친 부분이 맞는 것은 무엇입니까?",
+  "question_text": "",
+  "options": [
+    { "id": 1, "text": "Incorrect sentence with <u>mistake</u>" },
+    { "id": 2, "text": "Correct sentence with <u>correct grammar</u>" },
+    { "id": 3, "text": "Incorrect sentence with <u>mistake</u>" },
+    { "id": 4, "text": "Incorrect sentence with <u>mistake</u>" }
+  ],
+  "correct_answer": "The correct option text",
+  "explanation_mm": "Detailed explanation in Myanmar."
+}`,
+  multi_meaning: `You are a Vocabulary Expert specializing in EPS-TOPIK.
+Explain a Korean word that has multiple meanings in practical contexts.
+STRICT RULE: All translations MUST be entirely in Myanmar language. Do not use English.
 Format:
 {
   "type": "multi_meaning",
-  "title": "Topic or List Title",
+  "title": "Multi-Meaning Word",
   "word_list": [
-    { "korean": "Word1", "myanmar": "Meaning1" },
-    { "korean": "Word2", "myanmar": "Meaning2" }
+    { "korean": "Meaning 1 in context", "myanmar": "Myanmar translation" },
+    { "korean": "Meaning 2 in context", "myanmar": "Myanmar translation" }
   ]
-}
-`,
-  motivation: `
-You are a wise mentor for Myanmar students.
-Generate a short, powerful, inspiring quote in Korean.
-
-**INSTRUCTIONS:**
-1. **Quote:** Generate a short, impactful Korean quote.
-2. **Vocab Breakdown:** Select 3 key words or short phrases from the quote.
-3. **Meaning:** Provide the **Myanmar meaning** for each.
-4. **Constraint:** STRICTLY NO ENGLISH text in the output. Use only Korean and Myanmar.
-
-Output strictly valid JSON.
+}`,
+  motivation: `You are a Motivation Coach for EPS-TOPIK students preparing to work in Korea.
+Provide an inspiring Korean quote relevant to their hard work and dreams.
+STRICT RULE: All meanings and explanations MUST be entirely in Myanmar language. Do not use English.
 Format:
 {
   "type": "motivation",
   "korean_quote": "Korean Quote",
   "vocab_list": [
-     { "word": "Korean Word", "meaning": "Myanmar Meaning" }
+     { "word": "Korean Word", "meaning": "Myanmar meaning" }
   ],
-  "author": "Author Name in Korean (or Unknown)",
-  "background_theme": "strictly one of: 'sky', 'sunset', 'night', 'paper', 'forest'"
-}
-`,
-  explanation: `
-You are a TOPIK tutor. 
-Analyze the provided question (text or image).
-1. Identify the question type (Fill in blank, Line meaning, etc).
-2. Identify the correct answer.
-3. Explain clearly in Myanmar WHY it is correct.
-4. Explain briefly why the other options are wrong.
-5. List key vocabulary found in the question.
-
-Output strictly valid JSON.
+  "author": "Author Name",
+  "background_theme": "sky"
+}`,
+  explanation: `You are an EPS-TOPIK Question Analyst.
+Explain the answer to a question clearly and accurately.
+STRICT RULE: All explanations and translations MUST be entirely in Myanmar language. Do not use English.
+CRITICAL RULE: You MUST explain why the correct answer is right AND you MUST explain why the other 3 options are wrong.
 Format:
 {
   "type": "explanation",
-  "question_title": "Brief summary of question (e.g. 빈칸에 들어갈 말)",
-  "correct_answer": "The correct option text",
-  "why_correct_mm": "Detailed explanation in Myanmar why this is right",
-  "why_wrong_mm": "Brief explanation of why others are wrong / Distractor analysis",
+  "question_title": "Question Summary",
+  "correct_answer": "The correct option",
+  "why_correct_mm": "Detailed explanation of the correct answer in Myanmar",
+  "why_wrong_mm": "Detailed explanation of why the other options are wrong (in Myanmar)",
   "key_vocab": [
-    { "word": "Korean Word", "meaning": "MM Meaning" }
+    { "word": "Word", "meaning": "Meaning in Myanmar" }
   ]
-}
-`,
-  traditional: `
-You are a Korean Cultural Expert.
-The user will provide a Topic (e.g., 'Seollal', 'Kimchi') or an image about Korean culture.
-Your goal is to create a study card about this tradition.
-
-**INSTRUCTIONS:**
-1. **Title:** The Korean name of the tradition.
-2. **Title Meaning:** Provide the **closest direct Myanmar translation** (e.g. for '줄달리기' output 'လွန်ဆွဲခြင်း'). 
-   - Only use a descriptive definition if there is absolutely no direct equivalent term.
-3. **Passage:** Write a clear, intermediate-level Korean paragraph (3-5 sentences) describing this tradition/topic or the image provided.
-4. **Translation:** Do NOT provide a full translation of the passage.
-5. **Vocab:** Extract **8-10** difficult/key words from your Korean passage.
-   - Word: Korean word.
-   - Meaning: **Direct Myanmar translation** (Short and precise).
-
-**OUTPUT FORMAT:**
-Strictly JSON only. No markdown.
+}`,
+  traditional: `You are a Korean Cultural Expert.
+Explain a Korean tradition or workplace culture common in EPS-TOPIK.
+STRICT RULE: All translations and explanations MUST be entirely in Myanmar language. Do not use English.
+Format:
 {
   "type": "traditional",
   "title": "Title (Korean)",
@@ -192,68 +213,48 @@ Strictly JSON only. No markdown.
   "vocab_list": [
      { "word": "Korean Word", "meaning": "Myanmar Meaning" }
   ]
-}
-`,
-  explain_line: `
-You are a TOPIK Question Analyst.
-The user will provide a question text or image.
-
-**TASKS:**
-1. **Analyze Question**: 
-   - Extract **ONLY** the specific question sentence (e.g. "2. 의사가 아픈 사람을 (살렸습니다).").
-   - **IGNORE** general instructions like "다음 중 밑줄 친 부분이 맞는 것은 무엇입니까?". Do NOT include them in the output.
-2. **Identify Answer**: Determine the correct option.
-3. **Explain CORRECT Answer (Myanmar)**: 
-   - State why it is correct in **Simple, Natural, and Clear** Myanmar.
-   - **STRICTLY Max 4 sentences**. Do not write long paragraphs.
-   - **STRICTLY NO ENGLISH GRAMMAR TERMS** (e.g. NO "Causative Verb", NO "Passive Voice"). 
-   - Describe the meaning directly in Myanmar (e.g., instead of saying "Causative Verb", explain "သူများခိုင်း၍ လုပ်သည်").
-   - Start explanation with "အဖြေမှန်မှာ ... ဖြစ်သည်။"
-4. **Analyze WRONG Options (Myanmar)**:
-   - Explain why wrong in **Clear and Simple** Myanmar.
-   - **STRICTLY Max 4 sentences**.
-   - **STRICTLY NO ENGLISH**.
-
-**OUTPUT FORMAT**:
+}`,
+  explain_line: `You are an EPS-TOPIK Question Analyst.
+Explain the grammar/particle mistakes in the underline question.
+STRICT RULE: All explanations and context MUST be entirely in Myanmar language. Do not use English.
+CRITICAL RULE: You MUST analyze all 4 options, explaining why the correct one is grammatically right, and what specific grammar/particle errors exist in the 3 wrong options.
+Format:
 {
   "type": "explain_line",
-  "question_text": "The main question sentence ONLY",
-  "target_word": "Target word or blank (e.g. '______')",
-  "correct_synonym": "The correct answer text (e.g. 'Option 2')",
-  "meaning_comparison_mm": "Natural and clear Myanmar explanation (Strictly Max 4 sentences).",
-  "context_mm": "Myanmar translation of the question sentence.",
+  "question_text": "The main question sentence or title",
+  "target_word": "The correct option",
+  "correct_synonym": "Correct grammar point",
+  "meaning_comparison_mm": "Explanation of the correct grammar in Myanmar",
+  "context_mm": "Context explained in Myanmar",
   "other_options_analysis": [
-    { 
-      "option": "Option 1 Text", 
-      "why_wrong_mm": "Clear explanation (Strictly Max 4 sentences)." 
-    },
-    { "option": "Option 3 Text", "why_wrong_mm": "..." },
-    { "option": "Option 4 Text", "why_wrong_mm": "..." }
+    { "option": "Option 1 (Wrong sentence)", "why_wrong_mm": "Why the grammar is wrong (in Myanmar)" }
   ]
-}
-`,
-  // STEP 1 PROMPT: LOGIC ONLY
-  quiz_word_logic: `
-You are a Korean Vocabulary Quiz Generator.
-Task: Analyze the input word/topic and create a "Fill in the missing syllable" puzzle.
-
-1. **Identify Word**: Identify the target Korean word (Noun/Verb) from user input. Correct spelling if needed.
-2. **Image Prompt Generation (Crucial)**: 
-   - Create a specific, descriptive English prompt for an image generator.
-   - **Verbs**: Describe the **ACTION** clearly. (e.g. for '입다' (wear), use "A person putting on a t-shirt").
-   - **Nouns**: Describe the **OBJECT** clearly. (e.g. for '사과' (apple), use "A fresh red apple").
-   - **Adjectives**: Describe the state. (e.g. for '예쁘다' (pretty), use "A beautiful flower garden").
-   - **Keywords**: "Simple", "Vector", "Clipart", "White Background".
-   
-3. **Puzzle**: Split the word into syllables. Hide ONE character (replace with "").
-4. **Options**: Generate 3 distractor syllables and include the correct hidden syllable.
-
-**OUTPUT FORMAT**:
-Strictly JSON.
+}`,
+  grammar_comparison: `You are a Grammar Expert for EPS-TOPIK.
+Compare two similar grammar points.
+STRICT RULE: All explanations and translations MUST be entirely in Myanmar language. Do not use English.
+Format:
+{
+  "type": "grammar_comparison",
+  "grammar1": "G1",
+  "grammar2": "G2",
+  "title": "G1 vs G2",
+  "comparison_table": [
+    { "feature": "Feature in Myanmar", "g1": "...", "g2": "..." }
+  ],
+  "key_differences": [
+    "Difference 1 in Myanmar"
+  ],
+  "examples": [
+    { "korean": "Sentence 1", "myanmar": "Translation 1", "type": "correct", "note": "Note in Myanmar" }
+  ]
+}`,
+  quiz_word: `You are an EPS-TOPIK Vocabulary Quiz Generator.
+Create a spelling/vocabulary puzzle.
+Format:
 {
   "type": "quiz_word",
   "target_word": "낚시하다",
-  "image_prompt_en": "A person fishing by a lake with a fishing rod, flat vector style",
   "instruction": "3. 빈칸에 들어갈 가장 알맞은 것을 고르십시오.",
   "puzzle_chars": ["낚", "시", "", "다"], 
   "options": [
@@ -262,452 +263,349 @@ Strictly JSON.
     { "id": 3, "text": "나" },
     { "id": 4, "text": "라" }
   ]
-}
-`,
-  grammar_comparison: `
-You are a Korean Grammar Comparison Expert for EPS-TOPIK students (Myanmar).
-The user will provide two grammar points to compare (e.g., "A vs B").
-
-**TASKS:**
-1. **Title**: "Grammar 1 vs Grammar 2"
-2. **Comparison Table**: Compare only the most meaningful differences. 
-   - **DO NOT** use generic headers like "Usage" or "Tense" unless absolutely necessary. 
-   - Use specific headers like "Result", "Reason", "Restriction", "Nuance".
-3. **Key Differences**: List 3 "Golden Rules" or key differences in Myanmar.
-4. **Examples**:
-   - 1 Correct example for Grammar 1.
-   - 1 Correct example for Grammar 2.
-   - 1 Common Mistake (Incorrect Usage) to highlight the difference.
-   - All Korean sentences must have Myanmar translations.
-
-**OUTPUT FORMAT**:
-Strictly JSON.
-{
-  "type": "grammar_comparison",
-  "grammar1": "Name of G1",
-  "grammar2": "Name of G2",
-  "title": "G1 vs G2",
-  "comparison_table": [
-    { "feature": "Comparison Point 1", "g1": "...", "g2": "..." },
-    { "feature": "Comparison Point 2", "g1": "...", "g2": "..." }
-  ],
-  "key_differences": [
-    "Difference 1 in Myanmar",
-    "Difference 2 in Myanmar"
-  ],
-  "examples": [
-    { 
-       "korean": "Correct Sentence 1", 
-       "myanmar": "Translation", 
-       "type": "correct", 
-       "note": "G1 Usage" 
-    },
-    { 
-       "korean": "Correct Sentence 2", 
-       "myanmar": "Translation", 
-       "type": "correct", 
-       "note": "G2 Usage" 
-    },
-    { 
-       "korean": "Wrong Sentence", 
-       "myanmar": "Why it is wrong in Myanmar", 
-       "type": "incorrect", 
-       "note": "Common Mistake" 
-    }
-  ]
-}
-`,
-  image_enhance: `` // Empty because we construct it dynamically below
+}`,
+  image_enhance: ``
 };
 
-// --- HELPER: FALLBACK GENERATION ---
-// Tries to generate content using a list of models. If one fails, it tries the next.
-async function generateWithFallback(
-    apiKey: string, 
-    contentParts: any[], 
-    config: any, 
-    isImageGen: boolean
-) {
+// Safe key sanitizer to remove unprintable and unicode characters
+function sanitizeKey(k?: string): string {
+  if (!k) return "";
+  return k.replace(/[^\x20-\x7E]/g, '').trim();
+}
+
+async function generateWithFallback(apiKey: string, contentParts: any[], config: any, isImageGen: boolean) {
+    const cleanKey = sanitizeKey(apiKey);
+    if (!cleanKey) {
+        throw new Error("API key is missing. Please provide a valid Gemini API key.");
+    }
+
     const models = isImageGen ? IMAGE_GEN_MODELS : TEXT_MODELS;
     let lastError = null;
 
     for (const model of models) {
         try {
-            console.log(`Trying model: ${model}`);
-            const ai = new GoogleGenAI({ apiKey });
-            
-            // Adjust config if switching between flash and pro image models
-            // Pro image model supports imageSize, Flash does not.
-            // We strip incompatible configs if needed, but our base config is usually generic.
-            
+            console.log(`Trying Gemini model: ${model}`);
+            const ai = new GoogleGenAI({ apiKey: cleanKey });
             const response = await ai.models.generateContent({
                 model: model,
                 contents: { parts: contentParts },
-                config: config,
+                config: config
             });
-            return response; // Success!
-        } catch (e: any) {
-            console.warn(`Model ${model} failed:`, e.message || e);
-            lastError = e;
-            
-            // Add a small delay before retrying the next model
-            // This helps if the failure was a transient rate limit (429) that might clear up
-            await new Promise(resolve => setTimeout(resolve, 500));
+            if (response && response.candidates && response.candidates.length > 0) {
+                return response;
+            }
+        } catch (error: any) {
+            console.warn(`Gemini model ${model} failed:`, error?.message || error);
+            lastError = error;
+            // Always try next model
+            continue;
         }
     }
-    // If we get here, all models failed.
-    throw lastError;
+    throw lastError || new Error("All Gemini models failed to generate content.");
 }
 
+async function callGlmBrain(glmApiKey: string, brainPrompt: string): Promise<string> {
+    const cleanKey = sanitizeKey(glmApiKey);
+    if (!cleanKey) {
+        throw new Error("Nvidia API key is missing");
+    }
+
+    const res = await fetch("/api/glm-chat", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+            apiKey: cleanKey,
+            prompt: brainPrompt
+        })
+    });
+
+    if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Nvidia API Proxy Failed");
+    }
+    const data = await res.json();
+    if (!data.choices || !data.choices[0]) {
+        throw new Error("Invalid response format from Nvidia proxy");
+    }
+    return data.choices[0].message.content;
+}
+
+async function generateCloudflareImage(prompt: string, accountId: string, apiToken: string, imageBase64?: string): Promise<string> {
+    const cleanAcc = sanitizeKey(accountId);
+    const cleanTok = sanitizeKey(apiToken);
+
+    const payload: any = { prompt, accountId: cleanAcc, apiToken: cleanTok };
+    if (imageBase64) {
+        payload.imageBase64 = imageBase64;
+    }
+    
+    const response = await fetch('/api/generate-image', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(payload)
+    });
+
+    if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Failed to generate image via Cloudflare');
+    }
+
+    const data = await response.json();
+    return data.image; // base64 string
+}
+
+function cleanJson(jsonStr: string): string {
+    if (!jsonStr) return "{}";
+    let clean = jsonStr.trim().replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '');
+    const startIndex = clean.indexOf('{');
+    const endIndex = clean.lastIndexOf('}');
+    if (startIndex !== -1 && endIndex !== -1 && endIndex >= startIndex) {
+        return clean.substring(startIndex, endIndex + 1);
+    }
+    return clean;
+}
+
+export interface LogEntry { step: string; model: string; status: 'running' | 'done' | 'error'; time: string; }
+
 export const generateFlashcardContent = async (
-  input: string, 
-  mode: string, 
-  imageData?: { base64: string, mimeType: string } | null,
-  history?: string[], // Added history for motivation
-  customApiKey?: string // NEW: Optional Custom API Key
+  prompt: string,
+  mode: FlashcardType,
+  imageData?: { mimeType: string; base64: string } | null,
+  motivationHistory?: string[],
+  apiKey?: string,
+  glmApiKey?: string,
+  cfAccountId?: string,
+  cfApiToken?: string,
+  onProgress?: (log: LogEntry) => void
 ): Promise<FlashcardContent> => {
-  
-  // Prioritize Custom Key, then Env Key. Trim to avoid whitespace errors.
-  const apiKey = (customApiKey || "").trim() || process.env.API_KEY;
-
-  if (!apiKey) {
-    throw new Error("API Key is missing. Please provide a Custom API Key in the menu.");
-  }
-
-  // --- SPECIAL HANDLING FOR QUIZ WORD MODE (2-STEP PROCESS) ---
-  if (mode === 'quiz_word') {
-      try {
-          // Step 1: Logic Generation (TEXT - JSON)
-          const textParts = [
-              { text: SYSTEM_INSTRUCTIONS.quiz_word_logic },
-              { text: `\n\nUser Input: ${input}` },
-              ...(imageData ? [{ inlineData: { mimeType: imageData.mimeType, data: imageData.base64 } }] : [])
-          ];
-          
-          // Use Fallback Helper for Text
-          const textResponse = await generateWithFallback(apiKey, textParts, { responseMimeType: 'application/json' }, false);
-
-          // Parse JSON & Clean
-          let jsonStr = textResponse.text || "{}";
-          jsonStr = jsonStr.trim().replace(/^```json/g, '').replace(/^```/g, '').replace(/```$/g, '');
-          
-          let quizData;
-          try {
-              quizData = JSON.parse(jsonStr);
-          } catch (e) {
-              const startIndex = jsonStr.indexOf('{');
-              const endIndex = jsonStr.lastIndexOf('}');
-              if (startIndex !== -1 && endIndex !== -1) {
-                   quizData = JSON.parse(jsonStr.substring(startIndex, endIndex + 1));
-              } else {
-                   throw new Error("Could not parse JSON from model response.");
-              }
-          }
-
-          // If user uploaded an image, use it. Otherwise, generate one.
-          let finalImage = "";
-          if (imageData) {
-              finalImage = imageData.base64;
-          } else {
-              // Step 2: Image Generation (IMAGE)
-              const promptEn = quizData.image_prompt_en || quizData.target_word;
-              const imagePrompt = `A simple, clear, flat-color vector illustration of ${promptEn}. White background. Educational clipart style. STRICTLY NO TEXT, NO LETTERS, NO CHARACTERS in the image.`;
-              const imageParts = [{ text: imagePrompt }];
-              
-              // Use Fallback Helper for Image
-              const imageResponse = await generateWithFallback(apiKey, imageParts, {}, true);
-
-              if (imageResponse.candidates?.[0]?.content?.parts) {
-                  for (const part of imageResponse.candidates[0].content.parts) {
-                      if (part.inlineData) {
-                          finalImage = part.inlineData.data;
-                          break;
-                      }
-                  }
-              }
-          }
-
-          return {
-              ...quizData,
-              image: finalImage,
-              type: 'quiz_word'
-          };
-
-      } catch (e: any) {
-          console.error("Quiz Word Gen Error:", e);
-          throw new Error("Failed to generate Visual Quiz. " + (e.message || ""));
+  const addLog = (step: string, model: string, status: 'running' | 'done' | 'error') => {
+      if (onProgress) {
+          onProgress({ step, model, status, time: new Date().toLocaleTimeString() });
       }
-  }
-
-  // --- STANDARD GENERATION FOR OTHER MODES ---
-  let systemInstruction = SYSTEM_INSTRUCTIONS.vocab;
-  let finalPrompt = input.trim() || "Generate content.";
-  let config: any = { responseMimeType: 'application/json' };
-  
-  // Determine if this main call is Image Generation or Text Analysis
-  let isImageGenRequest = false;
-
-  switch (mode) {
-    case 'vocab': 
-      systemInstruction = SYSTEM_INSTRUCTIONS.vocab; 
-      break;
-    case 'grammar': 
-      systemInstruction = SYSTEM_INSTRUCTIONS.grammar; 
-      break;
-    case 'multi_meaning': 
-      systemInstruction = SYSTEM_INSTRUCTIONS.multi_meaning; 
-      if (imageData) {
-          finalPrompt += "\nAnalyze the image and extract vocabulary words.";
-      }
-      break;
-    
-    // --- MODE: TRADITIONAL ---
-    case 'traditional':
-      if (imageData) {
-          systemInstruction = SYSTEM_INSTRUCTIONS.traditional;
-          finalPrompt = `Analyze the provided image. The user topic is: "${input}". \nCreate a traditional culture study card based on this image and topic.`;
-          config = { responseMimeType: 'application/json' };
-      } else {
-          // This path generates an image
-          isImageGenRequest = true;
-          finalPrompt = SYSTEM_INSTRUCTIONS.traditional + "\n\nUser Input: " + finalPrompt + "\n\nTASK: 1. Generate an image of the tradition. 2. Generate the JSON text response. \nIMPORTANT: The text part MUST be valid JSON.";
-          config = {
-            imageConfig: { aspectRatio: "3:4" }
-          };
-          systemInstruction = ''; 
-      }
-      break;
-    
-    // --- MODE: MOTIVATION ---
-    case 'motivation':
-        systemInstruction = SYSTEM_INSTRUCTIONS.motivation;
-        const userInput = input.trim();
-        if (userInput) {
-             finalPrompt = `Create a short, powerful Korean motivational quote specifically related to this topic: "${userInput}".`;
-        } else {
-             finalPrompt = "Generate a general, inspiring motivational quote for a student.";
-        }
-        if (history && history.length > 0) {
-            finalPrompt += `\nIMPORTANT: Do not use these quotes again: ${JSON.stringify(history)}.`;
-        }
-        break;
-
-    // --- MODE: EXPLANATION ---
-    case 'explanation':
-        systemInstruction = SYSTEM_INSTRUCTIONS.explanation;
-        finalPrompt += "\nAnalyze this question and provide a detailed explanation.";
-        break;
-
-    // --- MODE: EXPLAIN LINE ---
-    case 'explain_line':
-        systemInstruction = SYSTEM_INSTRUCTIONS.explain_line;
-        finalPrompt += "\nAnalyze the question. Identify the correct answer and explain ALL options. Explain clearly in Myanmar.";
-        break;
-
-    // --- MODE: BLANK ---
-    case 'blank':
-      systemInstruction = SYSTEM_INSTRUCTIONS.question_base + `
-      \nSPECIFIC RULES FOR 'blank' MODE:
-      1. title: "빈칸에 들어갈 가장 알맞은 것을 고르십시오." (or similar instruction).
-      2. passage: MUST be null or empty string. Do not generate a story.
-      3. question_text: A single sentence containing a blank (______). The blank is the focus.
-      4. If an image is provided, extract the text and format it as a fill-in-the-blank question.
-      `;
-      break;
-
-    // --- MODE: READING ---
-    case 'reading':
-      systemInstruction = SYSTEM_INSTRUCTIONS.question_base + `
-      \nSPECIFIC RULES FOR 'reading' MODE:
-      1. title: "다음 글을 읽고 물음에 답하십시오." (or similar).
-      2. passage: A paragraph (3-5 sentences) or story. This is REQUIRED.
-      3. question_text: The specific question asking about the passage (e.g. "이 글의 내용과 같은 것은 무엇입니까?").
-      4. If an image is provided, transcribe the long text into 'passage'.
-      `;
-      break;
-
-    // --- MODE: LINE ---
-    case 'line':
-      systemInstruction = SYSTEM_INSTRUCTIONS.question_base + `
-      \nSPECIFIC RULES FOR 'line' MODE:
-      1. title: "다음 중 밑줄 친 부분이 맞는 것은 무엇입니까?"
-      2. question_text: "" (Leave Empty. DO NOT put the sentence here).
-      3. options: Generate 4 items. Each item MUST be a FULL Korean sentence. Wrap the target grammar point in parentheses (). One sentence is correct, others are wrong.
-      4. passage: null.
-      `;
-      break;
-      
-    // --- MODE: SIMPLE LINE ---
-    case 'simple_line':
-      systemInstruction = `
-      You are a specific formatting tool for Google Forms.
-      Your job is to take the user's input text and format it into a JSON structure for options.
-      INPUT: A list of sentences or phrases (usually 4).
-      OUTPUT: A strictly valid JSON object.
-      JSON FORMAT:
-      {
-        "type": "simple_line",
-        "title": "",
-        "question_text": "", 
-        "options": [
-          { "id": 1, "text": "Line 1 from input" },
-          { "id": 2, "text": "Line 2 from input" },
-          { "id": 3, "text": "Line 3 from input" },
-          { "id": 4, "text": "Line 4 from input" }
-        ],
-        "correct_answer": "",
-        "explanation_mm": ""
-      }
-      CRITICAL RULES:
-      1. **Strict Copy**: The 'text' field MUST match the user's input line exactly.
-      2. **No Translation**: Do not translate the Korean text into Myanmar or English.
-      3. **No Generation**: Do not create new sentences. Use ONLY what is provided.
-      4. **Underlining**: 
-         - If the input has parentheses like "(가요)", KEEP them. 
-         - If the input has underscores like "_가요_", convert to "(가요)".
-         - If neither, return text as is.
-      5. **Cleanup**: Remove leading numbers like "1.", "2." or "a)", "b)" from the start of the line.
-      6. **Failure Prevention**: If the user inputs nothing useful, return empty options, do not return error messages in the 'text' field.
-      `;
-      break;
-    
-    // --- MODE: GRAMMAR COMPARISON ---
-    case 'grammar_comparison':
-      systemInstruction = SYSTEM_INSTRUCTIONS.grammar_comparison;
-      finalPrompt += "\nCompare these two grammar points carefully.";
-      break;
-
-    // --- MODE: IMAGE ENHANCE (REMASTER) ---
-    case 'image_enhance':
-      if (!imageData) throw new Error("Please upload an image to remaster.");
-      
-      isImageGenRequest = true; // This relies on image generation model
-      systemInstruction = ''; 
-      
-      const userReq = input.trim();
-      finalPrompt = `Recreate and enhance this image. 
-      USER INSTRUCTION: "${userReq}" (e.g., 'Full Colour', 'Clean Up').
-      
-      CRITICAL REQUIREMENTS:
-      1. **COLORIZATION**: If the user requests color, apply realistic, vibrant colors to the objects.
-      2. **CONTENT FIDELITY**: Keep text, numbers, and key details (like clock hands) EXACTLY the same. Do not change the meaning or data.
-      3. **QUALITY**: Remove noise, blur, and scanning artifacts. Make it look like a digital vector illustration.
-      4. **BACKGROUND**: Pure white background.
-      `;
-      
-      config = { 
-          imageConfig: { 
-              aspectRatio: "16:9"
-          } 
-      };
-      break;
-
-    default: 
-      systemInstruction = SYSTEM_INSTRUCTIONS.question_base;
-  }
-
-  // Add system instruction to config if it exists
-  if (systemInstruction) {
-    config.systemInstruction = systemInstruction;
-  }
+  };
 
   try {
-    const contentParts: any[] = [];
-    if (imageData) {
-      contentParts.push({ inlineData: { mimeType: imageData.mimeType, data: imageData.base64 } });
-    }
-    contentParts.push({ text: finalPrompt });
+    // 1. Resolve & Sanitize API Keys
+    const cleanApiKey = sanitizeKey(apiKey) || sanitizeKey(import.meta.env.VITE_GEMINI_API_KEY);
+    const cleanGlmKey = sanitizeKey(glmApiKey) || sanitizeKey(import.meta.env.VITE_GLM_API_KEY);
+    const cleanCfAccId = sanitizeKey(cfAccountId);
+    const cleanCfToken = sanitizeKey(cfApiToken);
 
-    // --- MAIN GENERATION CALL WITH FALLBACK ---
-    const response = await generateWithFallback(apiKey, contentParts, config, isImageGenRequest);
-
-    // Handle Multi-Part Response (Text + Image)
-    let jsonStr = "";
-    let generatedImageBase64: string | undefined = undefined;
-
-    if (response.candidates?.[0]?.content?.parts) {
-      for (const part of response.candidates[0].content.parts) {
-        if (part.text) {
-          jsonStr += part.text;
-        }
-        if (part.inlineData) {
-          generatedImageBase64 = part.inlineData.data;
-        }
-      }
+    if (!cleanApiKey) {
+        throw new Error("Gemini API key is required. Please enter your API key in the menu or environment variables.");
     }
 
-    // --- FIX FOR IMAGE REMASTER ---
+    const finalPrompt = prompt || (imageData ? "Please analyze this image." : "");
+    const sysPrompt = SYSTEM_PROMPTS[mode] || "Output valid JSON.";
+
+    // ==========================================
+    // MODE 12: IMAGE REMASTER
+    // Flow: Gemini Vision -> Cloudflare FLUX.2
+    // ==========================================
     if (mode === 'image_enhance') {
-        if (generatedImageBase64) {
-             return {
-                 type: 'image_enhance',
-                 description: "Image Remastered",
-                 image: generatedImageBase64
-             } as FlashcardContent;
-        } else {
-             if (jsonStr) console.log("Model returned text but no image:", jsonStr);
-             throw new Error("AI did not generate an image. Please try again or check prompt.");
+        if (!cleanCfAccId || !cleanCfToken) throw new Error("Cloudflare Account ID & API Token are required for Image Remaster.");
+        if (!imageData) throw new Error("Image Remaster requires an input image.");
+        
+        const analyzeParts = [
+            { text: `Analyze this image in detail. What text is present? What objects? The user wants to enhance or recreate it with this prompt: "${finalPrompt}". Create a highly detailed English prompt for an image generator to recreate this image cleanly, maintaining all text and layout but improving quality.` },
+            { inlineData: { mimeType: imageData.mimeType, data: imageData.base64 } }
+        ];
+        addLog("Analyzing Image", "Gemini Vision", "running");
+        const analysisRes = await generateWithFallback(cleanApiKey, analyzeParts, {}, false);
+        addLog("Analyzing Image", "Gemini Vision", "done");
+        let cfPrompt = analysisRes.candidates?.[0]?.content?.parts?.[0]?.text || finalPrompt;
+        
+        addLog("Remastering Image", "Cloudflare FLUX.2", "running");
+        const generatedImageBase64 = await generateCloudflareImage(cfPrompt, cleanCfAccId, cleanCfToken, imageData.base64);
+        addLog("Remastering Image", "Cloudflare FLUX.2", "done");
+        return { type: 'image_enhance', description: "Image Remastered", image: generatedImageBase64 } as FlashcardContent;
+    }
+
+    // ==========================================
+    // PHASE 1: GEMINI NORMALIZATION & OCR
+    // ==========================================
+    let normalizedInput = finalPrompt;
+    let extractedText = "";
+    if (imageData) {
+        const ocrParts = [
+            { text: `Extract all text from this image exactly as written. Clean up any noisy text. If it's a question, extract the question and all options clearly. Also briefly describe any important visual context. User prompt: ${finalPrompt}` },
+            { inlineData: { mimeType: imageData.mimeType, data: imageData.base64 } }
+        ];
+        addLog("Extracting Text (OCR)", "Gemini Vision", "running");
+        const ocrRes = await generateWithFallback(cleanApiKey, ocrParts, {}, false);
+        addLog("Extracting Text (OCR)", "Gemini Vision", "done");
+        extractedText = ocrRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        normalizedInput = `User Prompt: ${finalPrompt}\nExtracted Image Content: ${extractedText}`;
+    } else {
+        let historyConstraint = "";
+        if (mode === 'motivation' && motivationHistory && motivationHistory.length > 0) {
+            historyConstraint = `\n\nIMPORTANT: Do NOT generate any quotes similar to these past quotes: ${motivationHistory.join(' | ')}`;
         }
+        const normParts = [
+            { text: `Clean up and normalize the following input. If it contains noisy text, fix it. Extract the core meaning or question. Output only the normalized text.\n\nInput: ${finalPrompt}${historyConstraint}` }
+        ];
+        addLog("Normalizing Input", "Gemini", "running");
+        const normRes = await generateWithFallback(cleanApiKey, normParts, {}, false);
+        addLog("Normalizing Input", "Gemini", "done");
+        normalizedInput = normRes.candidates?.[0]?.content?.parts?.[0]?.text || finalPrompt;
     }
 
-    if (!jsonStr) throw new Error("No response text received from model.");
+    // ==========================================
+    // MODE 11: VISUAL WORD QUIZ
+    // Flow: Gemini (extract) -> GLM-5.2 (quiz) -> Cloudflare FLUX.2 (image)
+    // ==========================================
+    if (mode === 'quiz_word') {
+        const targetWordParts = [
+            { text: `Identify the target Korean word from this input. Output ONLY the word itself (e.g. 사과).\n\nInput: ${normalizedInput}` }
+        ];
+        addLog("Extracting Target Word", "Gemini", "running");
+        const targetRes = await generateWithFallback(cleanApiKey, targetWordParts, {}, false);
+        addLog("Extracting Target Word", "Gemini", "done");
+        const targetWord = (targetRes.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
 
-    // Robust JSON cleaning
-    jsonStr = jsonStr.trim().replace(/^```json/g, '').replace(/^```/g, '').replace(/```$/g, '');
-    const startIndex = jsonStr.indexOf('{');
-    const endIndex = jsonStr.lastIndexOf('}');
-    if (startIndex !== -1 && endIndex !== -1) {
-        jsonStr = jsonStr.substring(startIndex, endIndex + 1);
+        // CF Image Prompt
+        const imgPromptParts = [
+            { text: `Write a short English prompt for an AI image generator to illustrate the word "${targetWord}". Make it simple, vector style, white background.` }
+        ];
+        addLog("Writing Image Prompt", "Gemini", "running");
+        const imgPromptRes = await generateWithFallback(cleanApiKey, imgPromptParts, {}, false);
+        addLog("Writing Image Prompt", "Gemini", "done");
+        const cfPrompt = (imgPromptRes.candidates?.[0]?.content?.parts?.[0]?.text || targetWord).trim();
+
+        // GLM Quiz content
+        let quizJsonStr = "";
+        if (cleanGlmKey) {
+            const brainPrompt = `Generate a vocabulary quiz for the Korean word "${targetWord}".\n\nStrictly follow this JSON format:\n${sysPrompt}`;
+            try {
+                addLog("Generating Quiz", "Nvidia z-ai/glm-5.2", "running");
+                quizJsonStr = await callGlmBrain(cleanGlmKey, brainPrompt);
+                addLog("Generating Quiz", "Nvidia z-ai/glm-5.2", "done");
+            } catch(e) {
+                console.warn("Nvidia API failed for quiz_word, fallback to Gemini:", e);
+                addLog("Generating Quiz", "Gemini (Fallback)", "running");
+                const fbRes = await generateWithFallback(cleanApiKey, [{text: brainPrompt}], { responseMimeType: "application/json" }, false);
+                addLog("Generating Quiz", "Gemini (Fallback)", "done");
+                quizJsonStr = fbRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
+            }
+        } else {
+            addLog("Generating Quiz", "Gemini", "running");
+            const fbRes = await generateWithFallback(cleanApiKey, [{text: `Generate a vocabulary quiz for the Korean word "${targetWord}".\n\nStrictly follow this JSON format:\n${sysPrompt}`}], { responseMimeType: "application/json" }, false);
+            addLog("Generating Quiz", "Gemini", "done");
+            quizJsonStr = fbRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        }
+
+        const quizData = JSON.parse(cleanJson(quizJsonStr));
+        
+        let finalImage;
+        if (cleanCfAccId && cleanCfToken) {
+            try {
+                addLog("Drawing Quiz Image", "Cloudflare FLUX.2", "running");
+                finalImage = await generateCloudflareImage(cfPrompt, cleanCfAccId, cleanCfToken);
+                addLog("Drawing Quiz Image", "Cloudflare FLUX.2", "done");
+            } catch (err:any) {
+                quizData.image_error = err.message;
+            }
+        }
+        
+        quizData.type = 'quiz_word';
+        quizData.image = finalImage;
+        return quizData as FlashcardContent;
     }
 
+    // ==========================================
+    // PHASE 2 & 3: GLM REASONING & GEMINI FINAL REVIEW
+    // (For all other modes: vocab, grammar, reading, line, etc.)
+    // ==========================================
+    let reasoningJson = "";
+    const brainPrompt = `You are an expert Korean language teacher. Analyze the following input and generate the requested educational content.\n\nInput:\n${normalizedInput}\n\nRequired Format:\n${sysPrompt}\n\nOutput strictly valid JSON.`;
+    
+    // Simple Line optimization
+    let skipGlm = false;
+    if (mode === 'simple_line' && !cleanGlmKey) skipGlm = true;
+
+    if (cleanGlmKey && !skipGlm) {
+        try {
+            addLog("Brainstorming Content", "Nvidia z-ai/glm-5.2", "running");
+            reasoningJson = await callGlmBrain(cleanGlmKey, brainPrompt);
+            addLog("Brainstorming Content", "Nvidia z-ai/glm-5.2", "done");
+        } catch (e) {
+            console.warn("Nvidia API failed, falling back to Gemini for Brain:", e);
+            const brainParts = [{ text: brainPrompt }];
+            addLog("Brainstorming Content", "Gemini (Fallback)", "running");
+            const brainRes = await generateWithFallback(cleanApiKey, brainParts, { responseMimeType: "application/json" }, false);
+            reasoningJson = brainRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
+            addLog("Brainstorming Content", "Gemini (Fallback)", "done");
+        }
+    } else {
+        // Fallback to Gemini if GLM key is missing
+        const brainParts = [{ text: brainPrompt }];
+        addLog("Brainstorming Content", "Gemini", "running");
+        const brainRes = await generateWithFallback(cleanApiKey, brainParts, { responseMimeType: "application/json" }, false);
+        reasoningJson = brainRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        addLog("Brainstorming Content", "Gemini", "done");
+    }
+
+    // Final Review (Conflict Resolution & Polish) by Gemini
+    const reviewPrompt = `You are a strict TOPIK judge and professional Burmese translator.
+A Korean tutor (Nvidia API) generated the following JSON output based on the user's input.
+Your tasks:
+1. Cross-check for accuracy against the original input.
+2. Review and fix any Korean spelling or awkward phrasing.
+3. Review and fix Myanmar (Burmese) phrasing to ensure it is natural, clear, and perfectly spelled.
+4. Ensure the JSON structure exactly matches the required format.
+5. If there is a conflict or obvious error in the generated logic, reconcile it using the original input context.
+
+Original Input:
+${normalizedInput}
+
+Generated JSON (to be reviewed):
+${reasoningJson}
+
+Required Format:
+${sysPrompt}
+
+Output ONLY the final, corrected JSON.`;
+
+    const reviewParts = [{ text: reviewPrompt }];
+    addLog("Finalizing & Translating", "Gemini", "running");
+    const reviewRes = await generateWithFallback(cleanApiKey, reviewParts, { responseMimeType: "application/json" }, false);
+    addLog("Finalizing & Translating", "Gemini", "done");
+    let finalJsonStr = reviewRes.candidates?.[0]?.content?.parts?.[0]?.text || reasoningJson;
+
+    finalJsonStr = cleanJson(finalJsonStr);
     let jsonResponse;
     try {
-      jsonResponse = JSON.parse(jsonStr);
+      jsonResponse = JSON.parse(cleanJson(finalJsonStr));
     } catch (e) {
-      console.error("JSON Parse Error:", jsonStr);
-      throw new Error("Failed to parse model response. The AI might not have returned valid JSON.");
+      console.error("JSON Parse Error:", finalJsonStr);
+      throw new Error("Failed to parse final model response. Output was not valid JSON.");
     }
     
-    // Post-processing types
-    if (['motivation', 'explanation', 'vocab', 'grammar', 'multi_meaning', 'traditional', 'explain_line', 'grammar_comparison', 'image_enhance'].includes(mode)) {
-       if (!jsonResponse.type) jsonResponse.type = mode;
-    } else {
+    if (!jsonResponse.type) {
         jsonResponse.type = mode;
     }
-
-    // Attach Generated Image if available
-    if (generatedImageBase64) {
-      jsonResponse.image = generatedImageBase64;
-    } else if (imageData && mode === 'traditional') {
+    
+    // Attach original image if Traditional mode
+    if (imageData && mode === 'traditional') {
        jsonResponse.image = imageData.base64;
     }
-    
+
     return jsonResponse as FlashcardContent;
 
   } catch (error: any) {
-    console.error("Gemini API Error:", error);
+    console.warn("API Error:", error);
     let errMsg = "Failed to generate content.";
-    
     if (error && typeof error === 'object' && error.isTrusted === true) {
-        errMsg = "Network Error: The request timed out or was blocked. Please check your internet connection.";
+        errMsg = "Network Error: The request timed out or was blocked.";
     } else if (error instanceof Error) {
         errMsg = error.message;
     } else if (typeof error === 'string') {
         errMsg = error;
-    } else {
-        try {
-            errMsg = JSON.stringify(error, Object.getOwnPropertyNames(error));
-            if (errMsg === '{}') errMsg = String(error); 
-        } catch {
-            errMsg = "Unknown error occurred.";
-        }
     }
-    
-    // Add helpful hint about quota if detected
-    if (errMsg.includes("429") || errMsg.includes("quota")) {
-        errMsg += " (Tried all available models but quota is exceeded for this Key. Please switch API Key.)";
-    }
-
     throw new Error(errMsg);
   }
 };

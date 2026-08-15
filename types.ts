@@ -107,6 +107,7 @@ export interface QuizWordData extends WithLogo {
   type: 'quiz_word';
   instruction: string; // e.g., "3. 빈칸에 들어갈 가장 알맞은 것을 고르십시오."
   image?: string; // Base64 generated image
+  image_error?: string;
   puzzle_chars: string[]; // e.g. ["", "거", "지"] where "" is blank
   options: { id: number; text: string }[];
 }

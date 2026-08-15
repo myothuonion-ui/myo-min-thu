@@ -1,10 +1,11 @@
 
 import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import { FlashcardCanvas } from './components/FlashcardCanvas';
-import { generateFlashcardContent } from './services/geminiService';
+import { generateFlashcardContent, LogEntry } from './services/geminiService';
 import { FlashcardContent, FlashcardType, ExplanationData, ExplainLineData, QuestionData, GrammarData, TraditionalData, GrammarComparisonData } from './types';
 import { 
-    CloudArrowDownIcon, 
+    CloudArrowDownIcon,
+    ArrowPathIcon, 
     SparklesIcon, 
     ExclamationTriangleIcon, 
     PaperClipIcon, 
@@ -43,10 +44,17 @@ const App: React.FC = () => {
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<FlashcardType>('vocab');
   const [loading, setLoading] = useState(false);
+  const [generationLogs, setGenerationLogs] = useState<LogEntry[]>([]);
   
   // Custom API Key State
   const [customApiKey, setCustomApiKey] = useState('');
+  const [glmApiKey, setGlmApiKey] = useState('');
+  const [cfAccountId, setCfAccountId] = useState('');
+  const [cfApiToken, setCfApiToken] = useState('');
+  const [showCfApiToken, setShowCfApiToken] = useState(false);
+  const [showApiSettings, setShowApiSettings] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false); // Toggle visibility
+  const [showGlmApiKey, setShowGlmApiKey] = useState(false);
   
   // Question Number State (For Line Mode mainly)
   const [questionNumber, setQuestionNumber] = useState('');
@@ -93,6 +101,18 @@ const App: React.FC = () => {
     if (savedKey) {
         setCustomApiKey(savedKey);
     }
+    const savedGlmKey = localStorage.getItem('user_glm_api_key');
+    if (savedGlmKey) {
+        setGlmApiKey(savedGlmKey);
+    }
+    const savedCfAcc = localStorage.getItem('user_cf_account_id');
+    if (savedCfAcc) {
+        setCfAccountId(savedCfAcc);
+    }
+    const savedCfTok = localStorage.getItem('user_cf_api_token');
+    if (savedCfTok) {
+        setCfApiToken(savedCfTok);
+    }
   }, []);
 
   // --- EFFECT: Clear File on Mode Change ---
@@ -107,13 +127,28 @@ const App: React.FC = () => {
   const handleApiKeyChange = (e: React.ChangeEvent<HTMLInputElement>) => {
       setCustomApiKey(e.target.value);
   };
+  const handleGlmApiKeyChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+      setGlmApiKey(e.target.value);
+  };
 
   // Save to storage on button click
   const saveApiKeyToStorage = () => {
       const trimmed = customApiKey.trim();
       setCustomApiKey(trimmed);
       localStorage.setItem('user_gemini_api_key', trimmed);
-      alert("API Key Saved Successfully!");
+      const trimmedGlm = glmApiKey.trim();
+      setGlmApiKey(trimmedGlm);
+      localStorage.setItem('user_glm_api_key', trimmedGlm);
+      
+      const trimmedCfAcc = cfAccountId.trim();
+      setCfAccountId(trimmedCfAcc);
+      localStorage.setItem('user_cf_account_id', trimmedCfAcc);
+      
+      const trimmedCfTok = cfApiToken.trim();
+      setCfApiToken(trimmedCfTok);
+      localStorage.setItem('user_cf_api_token', trimmedCfTok);
+      
+      alert("API Keys Saved Successfully!");
   };
   
   // --- GLOBAL WATERMARK HANDLERS ---
@@ -241,6 +276,7 @@ const App: React.FC = () => {
     if (!input.trim() && !selectedFile && mode !== 'motivation') return;
     
     setLoading(true);
+    setGenerationLogs([]);
     setError(null);
     setData(null);
     setExplanationDraft(null);
@@ -262,7 +298,21 @@ const App: React.FC = () => {
 
       // Call Service with Custom Key
       // Trim inputs before sending
-      const result = await generateFlashcardContent(input, mode, imageData, motivationHistory, customApiKey.trim());
+      const result = await generateFlashcardContent(
+          input, mode, imageData, motivationHistory, 
+          customApiKey.trim(), glmApiKey.trim(), cfAccountId.trim(), cfApiToken.trim(),
+          (log) => {
+              setGenerationLogs(prev => {
+                  const existing = prev.findIndex(l => l.step === log.step);
+                  if (existing >= 0) {
+                      const newLogs = [...prev];
+                      newLogs[existing] = log;
+                      return newLogs;
+                  }
+                  return [...prev, log];
+              });
+          }
+      );
 
       // Inject Question Number
       if ((mode === 'line' || mode === 'explain_line' || mode === 'simple_line') && questionNumber.trim()) {
@@ -304,7 +354,7 @@ const App: React.FC = () => {
       }
 
     } catch (e: any) {
-      console.error(e);
+      console.warn(e);
       let msg = "";
       
       // Extract error message safely
@@ -334,7 +384,7 @@ const App: React.FC = () => {
               msg = "Default API Limit Reached. Please use your own Gemini API Key in the Menu settings.";
           }
       } else if (msg.includes("403") || msg.includes("PERMISSION_DENIED")) {
-          msg = "Access Denied. Ensure your API Key is valid and has 'Generative Language API' enabled in Google Cloud Console.";
+          msg = "Access Denied. Image generation requires a Paid/Billing-enabled API Key now. Google has restricted free-tier keys from generating images. Text features will still work, but image cards require a paid key.";
       }
 
       setError("Failed. " + msg);
@@ -399,7 +449,7 @@ const App: React.FC = () => {
       link.href = canvas.toDataURL(fileType, 0.7);
       link.click();
     } catch (err) {
-      console.error(err);
+      console.warn(err);
       alert("Save failed. Please try again.");
     }
   };
@@ -440,7 +490,7 @@ const App: React.FC = () => {
           
           {/* Menu Panel with Smooth Slide Transition */}
           <div 
-            className={`relative bg-white w-[85%] max-w-sm h-full shadow-2xl flex flex-col transform transition-transform duration-500 ease-[cubic-bezier(0.25,1,0.5,1)] ${isMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}
+            className={`relative bg-white w-[85%] max-w-sm h-full shadow-2xl flex flex-col overflow-y-auto transform transition-transform duration-500 ease-[cubic-bezier(0.25,1,0.5,1)] ${isMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}
           >
               <div className="p-6 flex justify-between items-center border-b border-gray-100 shrink-0">
                   <span className="text-2xl font-bold text-gray-900">Select Mode</span>
@@ -449,7 +499,7 @@ const App: React.FC = () => {
                   </button>
               </div>
               
-              <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-2">
+              <div className="p-4 flex flex-col gap-2">
                   {modes.map((m) => (
                       <button
                         key={m.id}
@@ -551,43 +601,103 @@ const App: React.FC = () => {
                         {!globalLogo && <div className="text-xs text-slate-400 italic text-center py-2">No watermark selected</div>}
                   </div>
 
-              </div>
 
+              </div>
               {/* API Key Settings Area */}
               <div className="p-6 bg-slate-50 border-t border-slate-200 shrink-0">
-                  <div className="flex items-center gap-2 mb-3 text-slate-700">
-                      <KeyIcon className="w-5 h-5" />
-                      <span className="font-bold text-sm uppercase">Custom API Key</span>
-                  </div>
-                  
-                  {/* Input and Save Button */}
-                  <div className="flex gap-2">
-                      <div className="flex-1 relative">
-                          <input 
-                              type={showApiKey ? "text" : "password"}
-                              placeholder="Paste Key Here..."
-                              value={customApiKey}
-                              onChange={handleApiKeyChange}
-                              className="w-full p-3 pr-10 rounded-xl border border-slate-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 transition-all font-mono"
-                          />
-                          <button 
-                            onClick={() => setShowApiKey(!showApiKey)}
-                            className="absolute right-3 top-3 text-gray-400 hover:text-gray-600"
-                          >
-                             {showApiKey ? <EyeSlashIcon className="w-4 h-4" /> : <EyeIcon className="w-4 h-4" />}
-                          </button>
+                  <button 
+                      onClick={() => setShowApiSettings(!showApiSettings)}
+                      className="w-full flex items-center justify-between mb-3 text-slate-700 hover:text-indigo-600 transition-colors"
+                  >
+                      <div className="flex items-center gap-2">
+                          <KeyIcon className="w-5 h-5" />
+                          <span className="font-bold text-sm uppercase">API Settings & Keys</span>
                       </div>
+                      <span className="text-xl leading-none">{showApiSettings ? '−' : '+'}</span>
+                  </button>
+                  
+                  {showApiSettings && (
+                  <div className="flex flex-col gap-4">
+                      {/* Gemini */}
+                      <div className="flex flex-col gap-1">
+                          <label className="text-xs font-bold text-slate-600">Gemini API Key (Text & Logic)</label>
+                          <div className="relative">
+                              <input 
+                                  type={showApiKey ? "text" : "password"}
+                                  placeholder="Gemini API Key"
+                                  value={customApiKey}
+                                  onChange={handleApiKeyChange}
+                                  className="w-full p-3 pr-10 rounded-xl border border-slate-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 transition-all font-mono"
+                              />
+                              <button 
+                                onClick={() => setShowApiKey(!showApiKey)}
+                                className="absolute right-3 top-3 text-gray-400 hover:text-gray-600"
+                              >
+                                 {showApiKey ? <EyeSlashIcon className="w-4 h-4" /> : <EyeIcon className="w-4 h-4" />}
+                              </button>
+                          </div>
+                          <p className="text-[10px] text-slate-500">Required for text generation (vocab, grammar, translation).</p>
+                      </div>
+
+                      {/* GLM-5.2 */}
+                      <div className="flex flex-col gap-1">
+                          <label className="text-xs font-bold text-slate-600">Nvidia Key (z-ai/glm-5.2) [Optional]</label>
+                          <div className="relative">
+                              <input 
+                                  type={showGlmApiKey ? "text" : "password"}
+                                  placeholder="nvapi-..."
+                                  value={glmApiKey}
+                                  onChange={(e) => setGlmApiKey(e.target.value)}
+                                  className="w-full p-3 pr-10 rounded-xl border border-slate-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 transition-all font-mono"
+                              />
+                              <button 
+                                onClick={() => setShowGlmApiKey(!showGlmApiKey)}
+                                className="absolute right-3 top-3 text-gray-400 hover:text-gray-600"
+                              >
+                                 {showGlmApiKey ? <EyeSlashIcon className="w-4 h-4" /> : <EyeIcon className="w-4 h-4" />}
+                              </button>
+                          </div>
+                      </div>
+
+                      {/* Cloudflare */}
+                      <div className="flex flex-col gap-1 mt-2 border-t pt-3">
+                          <label className="text-xs font-bold text-slate-600">Cloudflare Account ID (Image Gen)</label>
+                          <input 
+                              type="text"
+                              value={cfAccountId}
+                              onChange={(e) => setCfAccountId(e.target.value)}
+                              placeholder="Account ID"
+                              className="w-full p-3 rounded-xl border border-slate-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 transition-all font-mono"
+                          />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                          <label className="text-xs font-bold text-slate-600">Cloudflare API Token (Image Gen)</label>
+                          <div className="relative">
+                              <input 
+                                  type={showCfApiToken ? "text" : "password"}
+                                  value={cfApiToken}
+                                  onChange={(e) => setCfApiToken(e.target.value)}
+                                  placeholder="API Token"
+                                  className="w-full p-3 pr-10 rounded-xl border border-slate-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 transition-all font-mono"
+                              />
+                              <button 
+                                onClick={() => setShowCfApiToken(!showCfApiToken)}
+                                className="absolute right-3 top-3 text-gray-400 hover:text-gray-600"
+                              >
+                                 {showCfApiToken ? <EyeSlashIcon className="w-4 h-4" /> : <EyeIcon className="w-4 h-4" />}
+                              </button>
+                          </div>
+                          <p className="text-[10px] text-slate-500">Required for Visual Word Quiz & Image Remaster (Flux-2 model).</p>
+                      </div>
+                      
                       <button 
                           onClick={saveApiKeyToStorage}
-                          className="bg-indigo-600 text-white px-4 py-2 rounded-xl font-bold text-sm hover:bg-indigo-700 active:scale-95 transition-all shadow-md"
+                          className="mt-2 bg-indigo-600 text-white px-4 py-3 rounded-xl font-bold text-sm hover:bg-indigo-700 active:scale-95 transition-all shadow-md"
                       >
-                          Save
+                          Save All Keys
                       </button>
                   </div>
-                  
-                  <p className="text-xs text-slate-500 mt-2">
-                      Please remove spaces. Get key from <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noreferrer" className="text-indigo-600 underline">Google AI Studio</a>.
-                  </p>
+                  )}
               </div>
           </div>
       </div>
@@ -660,6 +770,36 @@ const App: React.FC = () => {
                     </>
                 )}
             </button>
+
+            {/* Execution Logs */}
+            {(loading || generationLogs.length > 0) && (
+                <div className="mt-4 p-4 bg-slate-800 rounded-xl border border-slate-700 text-sm animate-in fade-in slide-in-from-top-2">
+                    <h4 className="text-slate-300 font-bold mb-3 flex items-center gap-2">
+                        <SparklesIcon className="w-4 h-4 text-indigo-400" /> 
+                        AI Execution Log
+                    </h4>
+                    <div className="flex flex-col gap-2">
+                        {generationLogs.map((log, idx) => (
+                            <div key={idx} className="flex items-center justify-between bg-slate-900/50 p-2 rounded-lg border border-slate-700/50">
+                                <div className="flex items-center gap-3">
+                                    {log.status === 'running' ? (
+                                        <div className="w-3 h-3 border-2 border-indigo-400/30 border-t-indigo-400 rounded-full animate-spin"></div>
+                                    ) : log.status === 'done' ? (
+                                        <div className="w-3 h-3 bg-green-500 rounded-full"></div>
+                                    ) : (
+                                        <div className="w-3 h-3 bg-red-500 rounded-full"></div>
+                                    )}
+                                    <span className="text-slate-200 font-medium">{log.step}</span>
+                                </div>
+                                <div className="flex items-center gap-2 text-xs">
+                                    <span className="px-2 py-1 bg-slate-800 rounded text-slate-400 border border-slate-700">{log.model}</span>
+                                    <span className="text-slate-500 font-mono">{log.time}</span>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            )}
 
             {error && (
                 <div className="p-4 bg-rose-50 border border-rose-100 rounded-2xl flex flex-col gap-2 text-rose-700 animate-in fade-in slide-in-from-top-2">
@@ -850,13 +990,22 @@ const App: React.FC = () => {
                         </div>
                     </div>
 
-                    <button
-                        onClick={() => handleDownload(captureRef1)}
-                        className="w-full mt-6 flex items-center justify-center gap-2 bg-slate-900 text-white py-4 rounded-2xl font-bold shadow-xl active:scale-95 transition-all"
-                    >
-                        <CloudArrowDownIcon className="w-5 h-5" />
-                        Save Image
-                    </button>
+                    <div className="w-full mt-6 flex gap-3">
+                        <button
+                            onClick={handleGenerate}
+                            className="flex-1 flex items-center justify-center gap-2 bg-indigo-100 text-indigo-700 hover:bg-indigo-200 py-4 rounded-2xl font-bold shadow-sm active:scale-95 transition-all"
+                        >
+                            <ArrowPathIcon className="w-5 h-5" />
+                            Regenerate
+                        </button>
+                        <button
+                            onClick={() => handleDownload(captureRef1)}
+                            className="flex-1 flex items-center justify-center gap-2 bg-slate-900 text-white py-4 rounded-2xl font-bold shadow-xl active:scale-95 transition-all"
+                        >
+                            <CloudArrowDownIcon className="w-5 h-5" />
+                            Save Image
+                        </button>
+                    </div>
                 </div>
             )}
       </div>

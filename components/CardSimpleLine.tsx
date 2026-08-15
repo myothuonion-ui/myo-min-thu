@@ -66,6 +66,7 @@ export const CardSimpleLine: React.FC<Props> = ({ data }) => {
                         {/* Option Text - Left Aligned, HUGE Font (95px) */}
                         <div className="flex-1 text-left">
                             <span className="text-[95px] font-bold text-slate-900 leading-normal block tracking-tight">
+                                <span className="mr-6 bg-slate-900 text-white rounded-full inline-flex items-center justify-center w-[90px] h-[90px] text-[60px] font-black">{opt.id}</span>
                                 {renderWithUnderline(opt.text)}
                             </span>
                         </div>
