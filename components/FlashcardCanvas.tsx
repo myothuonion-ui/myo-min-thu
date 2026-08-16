@@ -1,5 +1,5 @@
 
-import React, { forwardRef } from 'react';
+import React, { forwardRef, useState, useLayoutEffect, useRef } from 'react';
 import { FlashcardContent } from '../types';
 import { CardVocabulary } from './CardVocabulary';
 import { CardGrammar } from './CardGrammar';
@@ -20,6 +20,27 @@ interface Props {
 }
 
 export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page }, ref) => {
+  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+      // Reset before measuring
+      setMeasuredHeight(null);
+      if (data.type === 'reading' || data.type === 'blank') {
+          // A small timeout to ensure DOM is fully painted with dynamic content
+          const timer = setTimeout(() => {
+              if (innerRef.current) {
+                  const scrollH = innerRef.current.scrollHeight;
+                  // We only care if it exceeds the base height
+                  setMeasuredHeight(scrollH);
+              }
+          }, 100);
+          return () => clearTimeout(timer);
+      } else {
+          setMeasuredHeight(null);
+      }
+  }, [data]);
+
   
   let width = 1640;
   let height = 1900; 
@@ -109,10 +130,10 @@ export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page }
     <div 
       ref={ref}
       id={`capture-target-${page || 1}`}
-      className="bg-white text-gray-800 relative shadow-2xl overflow-hidden box-border flex flex-col shrink-0"
+      className={`bg-white text-gray-800 relative shadow-2xl overflow-hidden box-border flex flex-col shrink-0 ${data.type === 'reading' ? 'min-h-[1900px]' : ''}`}
       style={{
         width: `${width}px`,
-        height: `${height}px`,
+        height: (data.type === 'reading' || data.type === 'blank') ? (measuredHeight ? `${Math.max(height, measuredHeight)}px` : 'auto') : `${height}px`,
         fontFeatureSettings: '"pnum" on, "lnum" on',
         background: bgStyle
       }}
@@ -137,7 +158,9 @@ export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page }
           </div>
       )}
 
-      {renderCard()}
+      <div ref={innerRef} className="w-full h-full flex flex-col">
+          {renderCard()}
+      </div>
     </div>
   );
 });

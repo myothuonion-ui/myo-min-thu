@@ -149,7 +149,7 @@ export const CardQuestion: React.FC<Props> = ({ data }) => {
 
   return (
     <div 
-        className="flex flex-col h-full relative font-noto p-8"
+        className="flex flex-col flex-1 min-h-full relative font-noto p-8"
         style={{ backgroundColor: backgroundColor }}
     >
         {/* Main Card Container with 3D Depth Effect */}
