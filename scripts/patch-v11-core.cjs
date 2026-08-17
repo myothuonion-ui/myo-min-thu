@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = 'App.tsx';
+const D = '$';
 let s = fs.readFileSync(path, 'utf8');
 
 function mustReplace(find, replace, label) {
@@ -145,12 +146,12 @@ s = s.slice(0, dStart) + `  const compareVersions = (a: string, b: string) => {
   const checkForUpdates = async (manual = true) => {
     setUpdateChecking(true);
     try {
-      const response = await fetch(\`${UPDATE_MANIFEST_URL}?t=${Date.now()}\`, { cache: 'no-store' });
-      if (!response.ok) throw new Error(\`Update server returned ${response.status}\`);
+      const response = await fetch(\`${D}{UPDATE_MANIFEST_URL}?t=${D}{Date.now()}\`, { cache: 'no-store' });
+      if (!response.ok) throw new Error(\`Update server returned ${D}{response.status}\`);
       const manifest = await response.json() as UpdateInfo;
       if (!manifest.version) throw new Error('Invalid update manifest');
       if (compareVersions(manifest.version, APP_VERSION) > 0) setUpdateInfo(manifest);
-      else { setUpdateInfo(null); if (manual) alert(\`MT EPS TOPIK ${APP_VERSION} is up to date.\`); }
+      else { setUpdateInfo(null); if (manual) alert(\`MT EPS TOPIK ${D}{APP_VERSION} is up to date.\`); }
     } catch (e) { console.warn('Update check failed', e); if (manual) alert('Could not check for updates. Please try again later.'); }
     finally { setUpdateChecking(false); }
   };
@@ -175,18 +176,18 @@ s = s.slice(0, dStart) + `  const compareVersions = (a: string, b: string) => {
       else if (mode === 'image_enhance' || mode === 'simple_line' || mode === 'quiz_word' || mode === 'vocab' || mode === 'multi_meaning' || mode === 'explain_line') captureBg = '#ffffff';
       else if (mode === 'line') captureBg = '#f1f5f9';
       const fileType = formatOverride === 'jpg' ? 'image/jpeg' : 'image/png';
-      const fileName = \`MT-EPS-TOPIK-${mode}-${Date.now()}.${formatOverride}\`;
+      const fileName = \`MT-EPS-TOPIK-${D}{mode}-${D}{Date.now()}.${D}{formatOverride}\`;
       const canvas = await window.html2canvas(targetRef.current, { scale: scaleOverride, backgroundColor: captureBg, useCORS: true, allowTaint: true, logging: false });
       const dataUrl = canvas.toDataURL(fileType, formatOverride === 'jpg' ? 0.92 : undefined);
       if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
         const result = await MediaSave.saveImage({ base64: dataUrl.split(',')[1], fileName, mimeType: fileType });
-        const savedPath = result.path || \`Pictures/MT EPS TOPIK/${fileName}\`;
-        setLastSavedPath(savedPath); alert(\`Image saved successfully.\n${savedPath}\`);
+        const savedPath = result.path || \`Pictures/MT EPS TOPIK/${D}{fileName}\`;
+        setLastSavedPath(savedPath); alert('Image saved successfully.\n' + savedPath);
       } else {
         const link = document.createElement('a'); link.download = fileName; link.href = dataUrl; document.body.appendChild(link); link.click(); link.remove(); setLastSavedPath(fileName);
       }
       localStorage.setItem('mt_eps_export_scale', String(scaleOverride)); localStorage.setItem('mt_eps_export_format', formatOverride); setIsSaveDialogOpen(false);
-    } catch (err: any) { console.warn(err); alert(\`Save failed${err?.message ? `: ${err.message}` : ". Please try again."}\`); }
+    } catch (err: any) { console.warn(err); alert('Save failed' + (err?.message ? ': ' + err.message : '. Please try again.')); }
   };
 ` + s.slice(dEnd);
 
@@ -223,14 +224,14 @@ mustReplace(
                   </div>
                   <div className="grid grid-cols-3 gap-2 mb-4">
                       {([[1, 'Original', '1×'], [1.5, 'High', '1.5×'], [2, 'Ultra', '2×']] as const).map(([value, label, sub]) => (
-                          <button key={label} onClick={() => setExportScale(value)} className={\`rounded-2xl border p-3 text-center ${exportScale === value ? "border-indigo-500 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-600"}\`}>
+                          <button key={label} onClick={() => setExportScale(value)} className={\`rounded-2xl border p-3 text-center ${D}{exportScale === value ? "border-indigo-500 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-600"}\`}>
                               <div className="font-bold">{label}</div><div className="text-xs opacity-60">{sub}</div>
                           </button>
                       ))}
                   </div>
                   <div className="grid grid-cols-2 gap-2 mb-5">
                       {(['png', 'jpg'] as const).map((fmt) => (
-                          <button key={fmt} onClick={() => setExportFormat(fmt)} className={\`py-3 rounded-xl border font-bold uppercase ${exportFormat === fmt ? "border-indigo-500 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500"}\`}>{fmt}</button>
+                          <button key={fmt} onClick={() => setExportFormat(fmt)} className={\`py-3 rounded-xl border font-bold uppercase ${D}{exportFormat === fmt ? "border-indigo-500 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500"}\`}>{fmt}</button>
                       ))}
                   </div>
                   <button onClick={() => void handleDownload(captureRef1)} className="w-full py-4 rounded-2xl bg-slate-900 text-white font-bold flex items-center justify-center gap-2"><CloudArrowDownIcon className="w-5 h-5" /> Save Image</button>
