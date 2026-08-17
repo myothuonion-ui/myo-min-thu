@@ -5,9 +5,10 @@ import { createHash } from 'crypto';
 import { createServer as createViteServer } from 'vite';
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+// Prefer the modern sb_secret_ key. Legacy service_role remains supported during migration.
+const SUPABASE_SERVER_KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
-const hasContentBankConfig = () => Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
+const hasContentBankConfig = () => Boolean(SUPABASE_URL && SUPABASE_SERVER_KEY);
 
 const skillMap: Record<string, string> = {
   vocab: 'vocabulary',
@@ -97,13 +98,23 @@ async function supabaseRequest(endpoint: string, init: RequestInit = {}) {
     throw new Error('Supabase content bank is not configured on the server.');
   }
 
+  const authHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    apikey: SUPABASE_SERVER_KEY
+  };
+
+  // Legacy service_role keys are JWTs and can be sent as Bearer tokens.
+  // Modern sb_secret_ keys must stay in the apikey header only.
+  if (!SUPABASE_SERVER_KEY.startsWith('sb_')) {
+    authHeaders.Authorization = `Bearer ${SUPABASE_SERVER_KEY}`;
+  }
+
+  const extraHeaders = (init.headers || {}) as Record<string, string>;
   const response = await fetch(`${SUPABASE_URL}${endpoint}`, {
     ...init,
     headers: {
-      'Content-Type': 'application/json',
-      apikey: SUPABASE_SERVICE_ROLE_KEY,
-      Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-      ...(init.headers || {})
+      ...authHeaders,
+      ...extraHeaders
     }
   });
 
@@ -124,12 +135,13 @@ async function startServer() {
   app.use(cors());
   app.use(express.json({ limit: '50mb' }));
 
-  // Content bank health/config endpoint. Never returns the service role key.
+  // Content bank health/config endpoint. Never returns the server secret key.
   app.get('/api/content/status', (_req, res) => {
     res.json({
       configured: hasContentBankConfig(),
       supabaseUrlConfigured: Boolean(SUPABASE_URL),
-      serviceRoleConfigured: Boolean(SUPABASE_SERVICE_ROLE_KEY)
+      serviceRoleConfigured: Boolean(SUPABASE_SERVER_KEY),
+      keyMode: SUPABASE_SERVER_KEY.startsWith('sb_secret_') ? 'secret' : SUPABASE_SERVER_KEY ? 'legacy_service_role' : 'missing'
     });
   });
 
@@ -139,7 +151,7 @@ async function startServer() {
     try {
       if (!hasContentBankConfig()) {
         return res.status(503).json({
-          error: 'Content bank is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on the server.'
+          error: 'Content bank is not configured. Set SUPABASE_URL and SUPABASE_SECRET_KEY (recommended) on the server.'
         });
       }
 
