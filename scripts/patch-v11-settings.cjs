@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = 'App.tsx';
+const D = '$';
 let s = fs.readFileSync(path, 'utf8');
 
 const startMarker = '                  {/* --- GLOBAL WATERMARK SETTINGS IN MENU --- */}';
@@ -13,9 +14,9 @@ const replacement = `              </div>
       </div>
 
       {/* SETTINGS DRAWER - app shell only; card templates are untouched */}
-      <div className={\`fixed inset-0 z-[60] flex justify-end ${isSettingsOpen ? "pointer-events-auto" : "pointer-events-none"}\`}>
-          <div className={\`absolute inset-0 bg-black/35 backdrop-blur-sm transition-opacity duration-300 ${isSettingsOpen ? "opacity-100" : "opacity-0"}\`} onClick={() => setIsSettingsOpen(false)} />
-          <aside className={\`relative w-[92%] max-w-md h-full bg-white shadow-2xl overflow-y-auto transform transition-transform duration-300 ${isSettingsOpen ? "translate-x-0" : "translate-x-full"}\`}>
+      <div className={\`fixed inset-0 z-[60] flex justify-end ${D}{isSettingsOpen ? "pointer-events-auto" : "pointer-events-none"}\`}>
+          <div className={\`absolute inset-0 bg-black/35 backdrop-blur-sm transition-opacity duration-300 ${D}{isSettingsOpen ? "opacity-100" : "opacity-0"}\`} onClick={() => setIsSettingsOpen(false)} />
+          <aside className={\`relative w-[92%] max-w-md h-full bg-white shadow-2xl overflow-y-auto transform transition-transform duration-300 ${D}{isSettingsOpen ? "translate-x-0" : "translate-x-full"}\`}>
               <div className="sticky top-0 z-10 bg-white/95 backdrop-blur border-b border-slate-100 px-5 py-4 flex items-center justify-between">
                   <div><h2 className="text-xl font-bold text-slate-900">Settings</h2><p className="text-xs text-slate-500">MT EPS TOPIK v{APP_VERSION}</p></div>
                   <button onClick={() => setIsSettingsOpen(false)} className="p-2 rounded-full bg-slate-100 text-slate-500"><XMarkIcon className="w-5 h-5" /></button>
@@ -31,8 +32,8 @@ const replacement = `              </div>
                       {globalLogo ? (
                           <div className="space-y-4">
                               <div className="flex items-center gap-3 rounded-xl bg-white border border-slate-200 p-3">
-                                  <div className="w-14 h-14 overflow-hidden bg-slate-100 border border-slate-200" style={{ borderRadius: \`${globalLogoSettings.radius}%\` }}>
-                                      <img src={\`data:image/png;base64,${globalLogo}\`} alt="Watermark" className="w-full h-full object-cover" />
+                                  <div className="w-14 h-14 overflow-hidden bg-slate-100 border border-slate-200" style={{ borderRadius: \`${D}{globalLogoSettings.radius}%\` }}>
+                                      <img src={\`data:image/png;base64,${D}{globalLogo}\`} alt="Watermark" className="w-full h-full object-cover" />
                                   </div>
                                   <div className="flex-1"><div className="font-semibold text-slate-700">Saved on this device</div><div className="text-xs text-slate-400">It stays after restarting the app.</div></div>
                                   <button onClick={() => setGlobalLogo(null)} className="text-sm font-bold text-rose-500">Remove</button>
@@ -72,7 +73,7 @@ const replacement = `              </div>
                       <h3 className="font-bold text-slate-800">Default Export</h3><p className="text-xs text-slate-500 mb-3">You can change this again each time you save.</p>
                       <div className="grid grid-cols-3 gap-2">
                           {([[1, 'Original'], [1.5, 'High'], [2, 'Ultra']] as const).map(([value, label]) => (
-                              <button key={label} onClick={() => { setExportScale(value); localStorage.setItem('mt_eps_export_scale', String(value)); }} className={\`py-2 rounded-xl border text-sm font-bold ${exportScale === value ? "border-indigo-500 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500"}\`}>{label}</button>
+                              <button key={label} onClick={() => { setExportScale(value); localStorage.setItem('mt_eps_export_scale', String(value)); }} className={\`py-2 rounded-xl border text-sm font-bold ${D}{exportScale === value ? "border-indigo-500 bg-indigo-50 text-indigo-700" : "border-slate-200 text-slate-500"}\`}>{label}</button>
                           ))}
                       </div>
                   </section>
