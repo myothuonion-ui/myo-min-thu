@@ -120,13 +120,50 @@ jobs:
       - name: Build web bundle
         run: npx vite build
 
+      - name: Verify packaged renderer paths
+        shell: pwsh
+        run: |
+          $html = Get-Content -Raw -LiteralPath 'dist/index.html'
+          if ($html -match '(?i)(?:src|href)="/(?:assets/|index\.css)') {
+            throw 'Vite emitted root-relative renderer assets that would resolve to file:///C:/ in Electron.'
+          }
+          if ($html -notmatch '(?i)(?:src|href)="\./assets/') {
+            throw 'Vite did not emit relative packaged renderer assets.'
+          }
+
       - name: Build Windows installer
         run: npx electron-builder --win nsis --publish never
+
+      - name: Smoke test packaged Windows UI
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'mt-eps-windows-smoke.json'
+          $exe = Resolve-Path 'release/win-unpacked/MT EPS TOPIK.exe'
+          $process = Start-Process -FilePath $exe -ArgumentList "--mt-smoke-report=$report" -PassThru
+          if (-not $process.WaitForExit(30000)) {
+            Stop-Process -Id $process.Id -Force
+            throw 'Packaged MT EPS TOPIK UI smoke test timed out.'
+          }
+          $process.WaitForExit()
+          if (Test-Path -LiteralPath $report) {
+            Get-Content -Raw -LiteralPath $report
+          }
+          if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $report)) {
+            $startupLog = Join-Path $env:APPDATA 'mt-eps-topik/startup.log'
+            if (Test-Path -LiteralPath $startupLog) { Get-Content -Raw -LiteralPath $startupLog }
+            throw "Packaged MT EPS TOPIK UI smoke test failed with exit code $($process.ExitCode)."
+          }
+          $result = Get-Content -Raw -LiteralPath $report | ConvertFrom-Json
+          if (-not $result.ok -or $result.rootChildren -lt 1 -or [string]::IsNullOrWhiteSpace($result.textSample)) {
+            throw 'Packaged MT EPS TOPIK launched but did not render its UI.'
+          }
 
       - uses: actions/upload-artifact@v4
         with:
           name: MT-EPS-TOPIK-Windows-v1.1.0
-          path: release/*.exe
+          path: |
+            release/*.exe
+            ${{ runner.temp }}/mt-eps-windows-smoke.json
           if-no-files-found: error
 
   publish:
@@ -170,23 +207,60 @@ jobs:
           test -n "$ANDROID_APK"
           test -n "$WINDOWS_EXE"
           mkdir -p publish
-          cp "$ANDROID_APK" publish/MT-EPS-TOPIK-Android-v1.1.0.apk
           cp "$WINDOWS_EXE" publish/MT-EPS-TOPIK-Windows-v1.1.0.exe
+          if gh release view "$RELEASE_TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            curl -fsSL "https://github.com/$RELEASE_REPO/releases/download/$RELEASE_TAG/MT-EPS-TOPIK-Android-v1.1.0.apk" -o publish/MT-EPS-TOPIK-Android-v1.1.0.apk
+            touch release-exists
+          else
+            cp "$ANDROID_APK" publish/MT-EPS-TOPIK-Android-v1.1.0.apk
+          fi
           sha256sum publish/* > publish/SHA256SUMS.txt
 
       - name: Create or update public GitHub Release
         run: |
           set -euo pipefail
-          if gh release view "$RELEASE_TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" publish/* --repo "$RELEASE_REPO" --clobber
-            gh release edit "$RELEASE_TAG" --repo "$RELEASE_REPO" --title "MT EPS TOPIK v1.1.0" --notes "Android native Save Image fix, resolution selector, Settings migration, persistent watermark, and update system. Card template designs remain locked and unchanged."
+          if [ -f release-exists ]; then
+            gh release upload "$RELEASE_TAG" publish/MT-EPS-TOPIK-Windows-v1.1.0.exe publish/SHA256SUMS.txt --repo "$RELEASE_REPO" --clobber
+            gh release edit "$RELEASE_TAG" --repo "$RELEASE_REPO" --title "MT EPS TOPIK v1.1.0" --notes "Android native Save Image fix, resolution selector, Settings migration, persistent watermark, update system, and Windows startup repair. Card template designs remain locked and unchanged."
           else
-            gh release create "$RELEASE_TAG" publish/* --repo "$RELEASE_REPO" --title "MT EPS TOPIK v1.1.0" --notes "Android native Save Image fix, resolution selector, Settings migration, persistent watermark, and update system. Card template designs remain locked and unchanged."
+            gh release create "$RELEASE_TAG" publish/* --repo "$RELEASE_REPO" --title "MT EPS TOPIK v1.1.0" --notes "Android native Save Image fix, resolution selector, Settings migration, persistent watermark, update system, and Windows startup repair. Card template designs remain locked and unchanged."
           fi
+
+      - name: Update public version manifest checksums
+        run: |
+          set -euo pipefail
+          ANDROID_SHA=$(sha256sum publish/MT-EPS-TOPIK-Android-v1.1.0.apk | cut -d' ' -f1)
+          WINDOWS_SHA=$(sha256sum publish/MT-EPS-TOPIK-Windows-v1.1.0.exe | cut -d' ' -f1)
+          curl -fsSL "https://raw.githubusercontent.com/$RELEASE_REPO/main/version.json" -o publish/version.json
+          python - "$ANDROID_SHA" "$WINDOWS_SHA" <<'PY'
+          import json
+          import sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          path = Path('publish/version.json')
+          manifest = json.loads(path.read_text(encoding='utf-8'))
+          note = 'Fixed the Windows white-screen startup issue in the packaged Electron app.'
+          if note not in manifest.get('notes', []):
+              manifest.setdefault('notes', []).append(note)
+          manifest['androidSha256'] = sys.argv[1]
+          manifest['windowsSha256'] = sys.argv[2]
+          manifest['publishedAt'] = datetime.now(timezone.utc).isoformat()
+          path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          PY
+          VERSION_SHA=$(gh api "repos/$RELEASE_REPO/contents/version.json" --jq .sha)
+          VERSION_BASE64=$(base64 -w 0 publish/version.json)
+          gh api --method PUT "repos/$RELEASE_REPO/contents/version.json" \
+            -f message='Update v1.1.0 Windows startup fix checksum' \
+            -f content="$VERSION_BASE64" \
+            -f sha="$VERSION_SHA" >/dev/null
 
       - name: Verify public manifest and release URLs
         run: |
           set -euo pipefail
-          curl -fsSL "https://raw.githubusercontent.com/$RELEASE_REPO/main/version.json" | grep '"version": "1.1.0"'
+          WINDOWS_SHA=$(sha256sum publish/MT-EPS-TOPIK-Windows-v1.1.0.exe | cut -d' ' -f1)
+          gh api "repos/$RELEASE_REPO/contents/version.json" -H 'Accept: application/vnd.github.raw+json' | grep '"version": "1.1.0"'
+          gh api "repos/$RELEASE_REPO/contents/version.json" -H 'Accept: application/vnd.github.raw+json' | grep "$WINDOWS_SHA"
           curl -fsI "https://github.com/$RELEASE_REPO/releases/download/$RELEASE_TAG/MT-EPS-TOPIK-Android-v1.1.0.apk" >/dev/null
           curl -fsI "https://github.com/$RELEASE_REPO/releases/download/$RELEASE_TAG/MT-EPS-TOPIK-Windows-v1.1.0.exe" >/dev/null
+

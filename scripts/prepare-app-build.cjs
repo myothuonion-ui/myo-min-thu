@@ -8,7 +8,14 @@ function replaceBetween(text, startMarker, endMarker, replacement) {
 }
 
 let vite = fs.readFileSync('vite.config.ts', 'utf8');
-if (!vite.includes("base: './'")) vite = vite.replace('return {\n      server:', "return {\n      base: './',\n      server:");
+const relativeBasePattern = /^\s*base\s*:\s*['"]\.\/['"]\s*,?\s*$/m;
+if (!relativeBasePattern.test(vite)) {
+  // Match both LF (Linux) and CRLF (Windows) checkouts.
+  vite = vite.replace(/(\breturn\s*\{)(\r?\n)/, `$1$2      base: './',$2`);
+}
+if (!relativeBasePattern.test(vite)) {
+  throw new Error("Unable to configure Vite base: './' for packaged app assets.");
+}
 fs.writeFileSync('vite.config.ts', vite);
 
 let html = fs.readFileSync('index.html', 'utf8');
@@ -42,3 +49,4 @@ pkg.build = {
   nsis: { oneClick: false, allowToChangeInstallationDirectory: true, createDesktopShortcut: true, createStartMenuShortcut: true, shortcutName: 'MT EPS TOPIK' }
 };
 fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+
