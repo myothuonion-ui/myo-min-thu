@@ -5,5 +5,6 @@ contextBridge.exposeInMainWorld('mtDesktop', {
   secureGet: (key) => ipcRenderer.invoke('mt:secure-get', key),
   secureSet: (key, value) => ipcRenderer.invoke('mt:secure-set', key, value),
   secureRemove: (key) => ipcRenderer.invoke('mt:secure-remove', key),
+  openExternal: (url) => ipcRenderer.invoke('mt:open-external', url),
   platform: 'windows'
 });
