@@ -28,9 +28,11 @@ jobs:
 
       - name: Prepare v1.1 app source
         run: |
+          node scripts/fix-v11-generated.cjs
           node scripts/prepare-app-build.cjs
           node scripts/patch-v11-core.cjs
           node scripts/patch-v11-settings.cjs
+          node scripts/fix-v11-generated.cjs
 
       - name: Build web bundle
         run: npx vite build
@@ -102,9 +104,11 @@ jobs:
 
       - name: Prepare v1.1 app source
         run: |
+          node scripts/fix-v11-generated.cjs
           node scripts/prepare-app-build.cjs
           node scripts/patch-v11-core.cjs
           node scripts/patch-v11-settings.cjs
+          node scripts/fix-v11-generated.cjs
 
       - name: Build web bundle
         run: npx vite build
