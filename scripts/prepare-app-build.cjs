@@ -16,6 +16,22 @@ let html = fs.readFileSync('index.html', 'utf8');
 html = html.replace('<title>TOPIK Flashcard Generator</title>', '<title>MT EPS TOPIK</title>');
 fs.writeFileSync('index.html', html);
 
+// Wire the existing API-key settings screen to platform-aware storage.
+let appTsx = fs.readFileSync('App.tsx', 'utf8');
+if (!appTsx.includes("from './services/keyStore'")) {
+  appTsx = appTsx.replace(
+    "import { generateFlashcardContent, LogEntry } from './services/geminiService';",
+    "import { generateFlashcardContent, LogEntry } from './services/geminiService';\nimport { loadApiKeys, saveApiKeys } from './services/keyStore';"
+  );
+}
+
+const initKeysBlock = `  // --- INIT: Load API Keys ---\n  useEffect(() => {\n    let active = true;\n    (async () => {\n      const keys = await loadApiKeys();\n      if (!active) return;\n      setCustomApiKey(keys.gemini);\n      setGlmApiKey(keys.glm);\n      setCfAccountId(keys.cfAccountId);\n      setCfApiToken(keys.cfToken);\n    })();\n    return () => { active = false; };\n  }, []);\n\n`;
+appTsx = replaceBetween(appTsx, '  // --- INIT: Load API Key ---', '  // --- EFFECT: Clear File on Mode Change ---', initKeysBlock);
+
+const saveKeysBlock = `  // Save to storage on button click\n  const saveApiKeyToStorage = async () => {\n      const trimmed = customApiKey.trim();\n      const trimmedGlm = glmApiKey.trim();\n      const trimmedCfAcc = cfAccountId.trim();\n      const trimmedCfTok = cfApiToken.trim();\n      setCustomApiKey(trimmed);\n      setGlmApiKey(trimmedGlm);\n      setCfAccountId(trimmedCfAcc);\n      setCfApiToken(trimmedCfTok);\n      await saveApiKeys({\n        gemini: trimmed,\n        glm: trimmedGlm,\n        cfAccountId: trimmedCfAcc,\n        cfToken: trimmedCfTok\n      });\n      alert(\"API Keys Saved Successfully!\");\n  };\n  \n`;
+appTsx = replaceBetween(appTsx, '  // Save to storage on button click', '  // --- GLOBAL WATERMARK HANDLERS ---', saveKeysBlock);
+fs.writeFileSync('App.tsx', appTsx);
+
 // Route provider calls natively on Android and through Electron IPC on Windows.
 let svc = fs.readFileSync('services/geminiService.ts', 'utf8');
 if (!svc.includes("from '@capacitor/core'")) {
