@@ -1,5 +1,5 @@
 
-import React, { forwardRef, useState, useLayoutEffect, useRef } from 'react';
+import React, { forwardRef, useState, useLayoutEffect, useEffect, useRef } from 'react';
 import { FlashcardContent } from '../types';
 import { CardVocabulary } from './CardVocabulary';
 import { CardGrammar } from './CardGrammar';
@@ -22,6 +22,10 @@ interface Props {
 export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page }, ref) => {
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
   const innerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+      window.dispatchEvent(new CustomEvent<FlashcardContent>('topik:generated-content', { detail: data }));
+  }, [data]);
 
   useLayoutEffect(() => {
       // Reset before measuring
