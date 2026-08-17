@@ -2,6 +2,12 @@ name: Build MT EPS TOPIK v1.1 Apps
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish signed v1.1.0 assets to public release repo'
+        required: true
+        default: false
+        type: boolean
   push:
     branches:
       - mt-eps-v1.1.0
@@ -121,3 +127,65 @@ jobs:
           name: MT-EPS-TOPIK-Windows-v1.1.0
           path: release/*.exe
           if-no-files-found: error
+
+  publish:
+    name: Publish public v1.1.0 release
+    needs: [android, windows]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ secrets.MT_RELEASE_PAT }}
+      RELEASE_REPO: myothuonion-ui/mt-eps-topik-releases
+      RELEASE_TAG: v1.1.0
+    steps:
+      - name: Require release publishing token
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "MT_RELEASE_PAT is not configured in the private source repository."
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: MT-EPS-TOPIK-Android-v1.1.0
+          path: artifacts/android
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: MT-EPS-TOPIK-Windows-v1.1.0
+          path: artifacts/windows
+
+      - name: Validate and normalize release assets
+        run: |
+          set -euo pipefail
+          if find artifacts/android -type f -name '*-TEST.apk' | grep -q .; then
+            echo "Refusing to publish a debug/test APK. Configure the permanent Android signing secrets first."
+            exit 1
+          fi
+          ANDROID_APK=$(find artifacts/android -type f -name '*.apk' | head -n 1)
+          WINDOWS_EXE=$(find artifacts/windows -type f -name '*.exe' | head -n 1)
+          test -n "$ANDROID_APK"
+          test -n "$WINDOWS_EXE"
+          mkdir -p publish
+          cp "$ANDROID_APK" publish/MT-EPS-TOPIK-Android-v1.1.0.apk
+          cp "$WINDOWS_EXE" publish/MT-EPS-TOPIK-Windows-v1.1.0.exe
+          sha256sum publish/* > publish/SHA256SUMS.txt
+
+      - name: Create or update public GitHub Release
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" publish/* --repo "$RELEASE_REPO" --clobber
+            gh release edit "$RELEASE_TAG" --repo "$RELEASE_REPO" --title "MT EPS TOPIK v1.1.0" --notes "Android native Save Image fix, resolution selector, Settings migration, persistent watermark, and update system. Card template designs remain locked and unchanged."
+          else
+            gh release create "$RELEASE_TAG" publish/* --repo "$RELEASE_REPO" --title "MT EPS TOPIK v1.1.0" --notes "Android native Save Image fix, resolution selector, Settings migration, persistent watermark, and update system. Card template designs remain locked and unchanged."
+          fi
+
+      - name: Verify public manifest and release URLs
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/$RELEASE_REPO/main/version.json" | grep '"version": "1.1.0"'
+          curl -fsI "https://github.com/$RELEASE_REPO/releases/download/$RELEASE_TAG/MT-EPS-TOPIK-Android-v1.1.0.apk" >/dev/null
+          curl -fsI "https://github.com/$RELEASE_REPO/releases/download/$RELEASE_TAG/MT-EPS-TOPIK-Windows-v1.1.0.exe" >/dev/null
