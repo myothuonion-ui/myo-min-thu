@@ -13,6 +13,7 @@ declare global {
       secureGet: (key: string) => Promise<string | null>;
       secureSet: (key: string, value: string) => Promise<boolean>;
       secureRemove: (key: string) => Promise<boolean>;
+      openExternal: (url: string) => Promise<boolean>;
       platform: string;
     };
   }
