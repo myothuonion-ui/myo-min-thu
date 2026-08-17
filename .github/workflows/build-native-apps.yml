@@ -66,19 +66,20 @@ jobs:
           MT_ANDROID_KEYSTORE_BASE64: ${{ secrets.MT_ANDROID_KEYSTORE_BASE64 }}
           MT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MT_ANDROID_KEYSTORE_PASSWORD }}
           MT_ANDROID_KEY_ALIAS: ${{ secrets.MT_ANDROID_KEY_ALIAS }}
-          MT_ANDROID_KEY_PASSWORD: ${{ secrets.MT_ANDROID_KEY_PASSWORD }}
         run: |
-          set -e
+          set -euo pipefail
           cd android
           chmod +x gradlew
           mkdir -p ../native-artifacts
-          if [ -n "$MT_ANDROID_KEYSTORE_BASE64" ] && [ -n "$MT_ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$MT_ANDROID_KEY_ALIAS" ] && [ -n "$MT_ANDROID_KEY_PASSWORD" ]; then
+          if [ -n "$MT_ANDROID_KEYSTORE_BASE64" ] && [ -n "$MT_ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$MT_ANDROID_KEY_ALIAS" ]; then
             echo "$MT_ANDROID_KEYSTORE_BASE64" | base64 --decode > app/mt-eps-release.jks
+            # This permanent JKS was generated with the private-key password equal to the keystore password.
+            keytool -list -keystore app/mt-eps-release.jks -storepass "$MT_ANDROID_KEYSTORE_PASSWORD" -alias "$MT_ANDROID_KEY_ALIAS" >/dev/null
             ./gradlew assembleRelease \
               -Pandroid.injected.signing.store.file="$GITHUB_WORKSPACE/android/app/mt-eps-release.jks" \
               -Pandroid.injected.signing.store.password="$MT_ANDROID_KEYSTORE_PASSWORD" \
               -Pandroid.injected.signing.key.alias="$MT_ANDROID_KEY_ALIAS" \
-              -Pandroid.injected.signing.key.password="$MT_ANDROID_KEY_PASSWORD"
+              -Pandroid.injected.signing.key.password="$MT_ANDROID_KEYSTORE_PASSWORD"
             cp app/build/outputs/apk/release/app-release.apk ../native-artifacts/MT-EPS-TOPIK-Android-v1.1.0.apk
             echo "Built permanent release-signed APK"
           else
