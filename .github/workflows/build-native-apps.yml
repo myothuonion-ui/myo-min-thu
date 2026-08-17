@@ -1,10 +1,10 @@
-name: Build MT EPS TOPIK Apps
+name: Build MT EPS TOPIK v1.1 Apps
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - mt-eps-app-build
+      - mt-eps-v1.1.0
 
 jobs:
   android:
@@ -20,31 +20,69 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: android-actions/setup-android@v3
+
       - name: Install dependencies
         run: |
           npm install
-          npm install --no-save @capacitor/core@latest @capacitor/android@latest @capacitor/cli@latest @capacitor/assets@3.0.5
-      - name: Prepare standalone app source
-        run: node scripts/prepare-app-build.cjs
+          npm install --no-save @capacitor/core@latest @capacitor/android@latest @capacitor/cli@latest @capacitor/assets@3.0.5 @capacitor/browser@latest
+
+      - name: Prepare v1.1 app source
+        run: |
+          node scripts/prepare-app-build.cjs
+          node scripts/patch-v11-core.cjs
+          node scripts/patch-v11-settings.cjs
+
       - name: Build web bundle
         run: npx vite build
-      - name: Create Android project
+
+      - name: Create Android project and native save bridge
         run: |
           npx cap add android
           npx cap sync android
+          mkdir -p android/app/src/main/java/com/mteps/topik
+          cp native/android/MediaSavePlugin.java android/app/src/main/java/com/mteps/topik/MediaSavePlugin.java
+          cp native/android/MainActivity.java android/app/src/main/java/com/mteps/topik/MainActivity.java
           npx @capacitor/assets generate --android --iconBackgroundColor '#ffffff' --iconBackgroundColorDark '#0f172a' --splashBackgroundColor '#ffffff' --splashBackgroundColorDark '#0f172a'
-      - name: Build installable debug APK
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('android/app/build.gradle')
+          s = p.read_text()
+          s = re.sub(r'versionCode\s+\d+', 'versionCode 11', s, count=1)
+          s = re.sub(r'versionName\s+"[^"]+"', 'versionName "1.1.0"', s, count=1)
+          p.write_text(s)
+          PY
+
+      - name: Build installable APK
+        env:
+          MT_ANDROID_KEYSTORE_BASE64: ${{ secrets.MT_ANDROID_KEYSTORE_BASE64 }}
+          MT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MT_ANDROID_KEYSTORE_PASSWORD }}
+          MT_ANDROID_KEY_ALIAS: ${{ secrets.MT_ANDROID_KEY_ALIAS }}
+          MT_ANDROID_KEY_PASSWORD: ${{ secrets.MT_ANDROID_KEY_PASSWORD }}
         run: |
+          set -e
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
-          cd ..
-          mkdir -p native-artifacts
-          cp android/app/build/outputs/apk/debug/app-debug.apk native-artifacts/MT-EPS-TOPIK-Android-v1.0.0.apk
+          mkdir -p ../native-artifacts
+          if [ -n "$MT_ANDROID_KEYSTORE_BASE64" ] && [ -n "$MT_ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$MT_ANDROID_KEY_ALIAS" ] && [ -n "$MT_ANDROID_KEY_PASSWORD" ]; then
+            echo "$MT_ANDROID_KEYSTORE_BASE64" | base64 --decode > app/mt-eps-release.jks
+            ./gradlew assembleRelease \
+              -Pandroid.injected.signing.store.file="$GITHUB_WORKSPACE/android/app/mt-eps-release.jks" \
+              -Pandroid.injected.signing.store.password="$MT_ANDROID_KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="$MT_ANDROID_KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$MT_ANDROID_KEY_PASSWORD"
+            cp app/build/outputs/apk/release/app-release.apk ../native-artifacts/MT-EPS-TOPIK-Android-v1.1.0.apk
+            echo "Built permanent release-signed APK"
+          else
+            ./gradlew assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk ../native-artifacts/MT-EPS-TOPIK-Android-v1.1.0-TEST.apk
+            echo "Signing secrets not configured; built TEST debug APK"
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
-          name: MT-EPS-TOPIK-Android
-          path: native-artifacts/MT-EPS-TOPIK-Android-v1.0.0.apk
+          name: MT-EPS-TOPIK-Android-v1.1.0
+          path: native-artifacts/*.apk
           if-no-files-found: error
 
   windows:
@@ -55,19 +93,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
       - name: Install dependencies
         shell: pwsh
         run: |
           npm install
-          npm install --no-save @capacitor/core@latest electron@latest electron-builder@latest
-      - name: Prepare standalone app source
-        run: node scripts/prepare-app-build.cjs
+          npm install --no-save @capacitor/core@latest @capacitor/browser@latest electron@latest electron-builder@latest
+
+      - name: Prepare v1.1 app source
+        run: |
+          node scripts/prepare-app-build.cjs
+          node scripts/patch-v11-core.cjs
+          node scripts/patch-v11-settings.cjs
+
       - name: Build web bundle
         run: npx vite build
+
       - name: Build Windows installer
         run: npx electron-builder --win nsis --publish never
+
       - uses: actions/upload-artifact@v4
         with:
-          name: MT-EPS-TOPIK-Windows
+          name: MT-EPS-TOPIK-Windows-v1.1.0
           path: release/*.exe
           if-no-files-found: error
