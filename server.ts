@@ -2,7 +2,18 @@ import express from 'express';
 import cors from 'cors';
 import path from 'path';
 import { createHash } from 'crypto';
+import { loadEnvFile } from 'node:process';
 import { createServer as createViteServer } from 'vite';
+
+// Local development only: load server-only secrets from .env.local.
+// Production deployments should use the hosting platform's environment/secret settings.
+if (process.env.NODE_ENV !== 'production') {
+  try {
+    loadEnvFile('.env.local');
+  } catch {
+    // .env.local is optional; the server can still use environment variables supplied by the host/OS.
+  }
+}
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
 // Prefer the modern sb_secret_ key. Legacy service_role remains supported during migration.
