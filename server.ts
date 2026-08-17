@@ -1,14 +1,255 @@
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
+import { createHash } from 'crypto';
 import { createServer as createViteServer } from 'vite';
+
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+
+const hasContentBankConfig = () => Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
+
+const skillMap: Record<string, string> = {
+  vocab: 'vocabulary',
+  multi_meaning: 'multi_meaning',
+  grammar: 'grammar',
+  grammar_comparison: 'grammar_comparison',
+  blank: 'blank',
+  reading: 'reading',
+  listening: 'listening',
+  line: 'line',
+  simple_line: 'simple_line',
+  explain_line: 'explain_line',
+  traditional: 'traditional',
+  quiz_word: 'visual_word_quiz',
+  image_enhance: 'image_enhance',
+  motivation: 'motivation',
+  explanation: 'explanation'
+};
+
+function normalizeText(value: unknown): string {
+  return String(value ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function scrubLargeBinaryFields(value: any): any {
+  if (Array.isArray(value)) return value.map(scrubLargeBinaryFields);
+  if (!value || typeof value !== 'object') {
+    if (typeof value === 'string' && value.length > 200_000) {
+      return `[large value omitted: ${value.length} chars]`;
+    }
+    return value;
+  }
+
+  const output: Record<string, any> = {};
+  for (const [key, child] of Object.entries(value)) {
+    if ((key === 'image' || key === 'logo' || key === 'audio_base64') && typeof child === 'string' && child.length > 1_000) {
+      output[key] = `[binary omitted: ${child.length} chars]`;
+      continue;
+    }
+    output[key] = scrubLargeBinaryFields(child);
+  }
+  return output;
+}
+
+function deriveQuestionText(content: any): string {
+  return normalizeText(
+    content?.question_text ||
+    content?.question_title ||
+    content?.instruction ||
+    content?.korean_word ||
+    content?.pattern ||
+    content?.title ||
+    content?.korean_quote ||
+    content?.description ||
+    content?.target_word ||
+    `${content?.type || 'generated'} content`
+  );
+}
+
+function deriveTitle(content: any): string | null {
+  const value =
+    content?.title ||
+    content?.pattern ||
+    content?.korean_word ||
+    content?.question_title ||
+    content?.instruction ||
+    content?.grammar1 ||
+    null;
+  return value ? normalizeText(value) : null;
+}
+
+function deriveCorrectPosition(answer: unknown, options: any[]): number | null {
+  if (answer === null || answer === undefined || answer === '') return null;
+  if (typeof answer === 'number' && answer >= 1 && answer <= 4) return answer;
+
+  const text = normalizeText(answer);
+  const circled: Record<string, number> = { '①': 1, '②': 2, '③': 3, '④': 4 };
+  if (circled[text[0]]) return circled[text[0]];
+
+  if (/^[1-4]$/.test(text)) return Number(text);
+
+  const exactIndex = options.findIndex((option) => normalizeText(option?.text) === text);
+  return exactIndex >= 0 ? exactIndex + 1 : null;
+}
+
+async function supabaseRequest(endpoint: string, init: RequestInit = {}) {
+  if (!hasContentBankConfig()) {
+    throw new Error('Supabase content bank is not configured on the server.');
+  }
+
+  const response = await fetch(`${SUPABASE_URL}${endpoint}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: SUPABASE_SERVICE_ROLE_KEY,
+      Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+      ...(init.headers || {})
+    }
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(`Supabase request failed (${response.status}): ${errorText}`);
+  }
+
+  if (response.status === 204) return null;
+  const text = await response.text();
+  return text ? JSON.parse(text) : null;
+}
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT || 3000);
 
   app.use(cors());
   app.use(express.json({ limit: '50mb' }));
+
+  // Content bank health/config endpoint. Never returns the service role key.
+  app.get('/api/content/status', (_req, res) => {
+    res.json({
+      configured: hasContentBankConfig(),
+      supabaseUrlConfigured: Boolean(SUPABASE_URL),
+      serviceRoleConfigured: Boolean(SUPABASE_SERVICE_ROLE_KEY)
+    });
+  });
+
+  // Save a generated card/content object as a private draft in the EPS-TOPIK content bank.
+  app.post('/api/content/save-draft', async (req, res) => {
+    let createdQuestionId: string | null = null;
+    try {
+      if (!hasContentBankConfig()) {
+        return res.status(503).json({
+          error: 'Content bank is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on the server.'
+        });
+      }
+
+      const { content, chapterNumber, sourceInput } = req.body || {};
+      if (!content || typeof content !== 'object' || !content.type) {
+        return res.status(400).json({ error: 'Missing generated content.' });
+      }
+
+      const chapter = chapterNumber === null || chapterNumber === undefined || chapterNumber === ''
+        ? null
+        : Number(chapterNumber);
+      if (chapter !== null && (!Number.isInteger(chapter) || chapter < 1 || chapter > 60)) {
+        return res.status(400).json({ error: 'chapterNumber must be between 1 and 60.' });
+      }
+
+      const skill = skillMap[String(content.type)] || 'explanation';
+      const questionText = deriveQuestionText(content);
+      const normalizedForHash = `${skill}|${chapter ?? ''}|${questionText}`.toLowerCase();
+      const exactHash = createHash('sha256').update(normalizedForHash).digest('hex');
+      const safePayload = scrubLargeBinaryFields(content);
+      const contentId = `GEN-${String(content.type).toUpperCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+
+      const questionRows = await supabaseRequest('/rest/v1/questions?select=id,content_id', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          content_id: contentId,
+          chapter_number: chapter,
+          skill,
+          question_family: String(content.type),
+          title: deriveTitle(content),
+          passage: content.passage || content.korean_passage || null,
+          question_text: questionText,
+          speaker_mode: content.speaker_mode || null,
+          generation_method: 'current_generator_manual_save',
+          verification_status: 'generated',
+          status: 'draft',
+          exact_hash: exactHash,
+          source_input: sourceInput ? String(sourceInput).slice(0, 100_000) : null,
+          content_payload: safePayload
+        })
+      });
+
+      const question = Array.isArray(questionRows) ? questionRows[0] : questionRows;
+      if (!question?.id) throw new Error('Supabase did not return the saved draft ID.');
+      createdQuestionId = question.id;
+
+      const rawOptions = Array.isArray(content.options) ? content.options.slice(0, 4) : [];
+      if (rawOptions.length > 0) {
+        const optionRows = rawOptions.map((option: any, index: number) => ({
+          question_id: question.id,
+          position: index + 1,
+          option_text: option?.text ? String(option.text) : String(option ?? ''),
+          option_image_url: option?.image_url || null
+        })).filter((option: any) => option.option_text || option.option_image_url);
+
+        if (optionRows.length > 0) {
+          await supabaseRequest('/rest/v1/question_options', {
+            method: 'POST',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify(optionRows)
+          });
+        }
+      }
+
+      const correctAnswer = content.correct_answer ?? null;
+      const explanationMm =
+        content.explanation_mm ||
+        content.why_correct_mm ||
+        content.meaning_comparison_mm ||
+        null;
+      const transcriptKr = content.transcript_kr || null;
+      const vocabulary = content.vocabulary || content.vocab_list || [];
+
+      if (correctAnswer !== null || explanationMm || transcriptKr || (Array.isArray(vocabulary) && vocabulary.length > 0)) {
+        await supabaseRequest('/rest/v1/question_solutions', {
+          method: 'POST',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({
+            question_id: question.id,
+            correct_option_position: deriveCorrectPosition(correctAnswer, rawOptions),
+            correct_answer: correctAnswer === null ? null : String(correctAnswer),
+            explanation_mm: explanationMm,
+            transcript_kr: transcriptKr,
+            vocabulary
+          })
+        });
+      }
+
+      return res.json({
+        success: true,
+        questionId: question.id,
+        contentId: question.content_id || contentId,
+        status: 'draft'
+      });
+    } catch (e: any) {
+      console.error('Content Bank Save Error:', e);
+      if (createdQuestionId && hasContentBankConfig()) {
+        try {
+          await supabaseRequest(`/rest/v1/questions?id=eq.${encodeURIComponent(createdQuestionId)}`, {
+            method: 'DELETE',
+            headers: { Prefer: 'return=minimal' }
+          });
+        } catch (cleanupError) {
+          console.error('Content Bank cleanup failed:', cleanupError);
+        }
+      }
+      return res.status(500).json({ error: e?.message || 'Failed to save draft.' });
+    }
+  });
 
   // API endpoint for Cloudflare Image Generation
   app.post('/api/generate-image', async (req, res) => {
