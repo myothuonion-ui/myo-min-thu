@@ -178,7 +178,6 @@ class LocalAppServer(
             401 -> Response.Status.UNAUTHORIZED
             403 -> Response.Status.FORBIDDEN
             404 -> Response.Status.NOT_FOUND
-            502 -> Response.Status.BAD_GATEWAY
             else -> Response.Status.INTERNAL_ERROR
         }
         return newFixedLengthResponse(responseStatus, "application/json; charset=utf-8", body.toString())
