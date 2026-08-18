@@ -1,0 +1,49 @@
+import {
+  CONTENT_BANK_PUBLISHABLE_KEY,
+  CONTENT_BANK_SUPABASE_URL,
+  getContentAdminAccessToken,
+} from './supabaseAdminAuthService';
+
+export type DatabaseGenerationSkill = 'vocab' | 'grammar' | 'blank' | 'reading' | 'listening';
+
+export interface ChapterContextResult {
+  ok: true;
+  authorized: true;
+  chapter: {
+    chapter_number: number;
+    book: number;
+    title_ko: string;
+    title_mm?: string | null;
+    section_name?: string | null;
+  };
+  skill: DatabaseGenerationSkill;
+  knowledgeCount: number;
+  typeCounts: Record<string, number>;
+  items: any[];
+  generationContext: string;
+  ready: boolean;
+  warning?: string | null;
+}
+
+export const CHAPTER_CONTEXT_FUNCTION_URL = `${CONTENT_BANK_SUPABASE_URL}/functions/v1/chapter-context`;
+
+export async function getChapterGenerationContext(
+  chapter: number,
+  skill: DatabaseGenerationSkill,
+): Promise<ChapterContextResult> {
+  const accessToken = await getContentAdminAccessToken();
+  if (!accessToken) throw new Error('Admin login required before using Database Source.');
+
+  const url = `${CHAPTER_CONTEXT_FUNCTION_URL}?chapter=${encodeURIComponent(chapter)}&skill=${encodeURIComponent(skill)}`;
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      apikey: CONTENT_BANK_PUBLISHABLE_KEY,
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data?.error || `Chapter context failed (${response.status})`);
+  return data as ChapterContextResult;
+}
