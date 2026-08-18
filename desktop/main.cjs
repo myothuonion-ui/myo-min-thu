@@ -37,7 +37,7 @@ async function checkForUpdates() {
   const current = app.getVersion();
   try {
     const manifest = await fetchUpdateManifest();
-    const latest = String(manifest?.version || current);
+    const latest = String(manifest?.windowsVersion || manifest?.version || current);
     return {
       ok: true,
       current,
