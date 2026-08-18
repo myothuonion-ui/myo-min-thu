@@ -33,15 +33,15 @@ jobs:
       - name: Calculate SHA-256
         shell: pwsh
         run: |
-          $file = "release/MT-EPS-TOPIK-Windows-v1.1.1.exe"
+          $file = "release/MT-EPS-TOPIK-Windows-v1.1.2.exe"
           $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
           "WINDOWS_SHA256=$hash" | Tee-Object -FilePath release/windows-sha256.txt
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MT-EPS-TOPIK-Windows-v1.1.1
+          name: MT-EPS-TOPIK-Windows-v1.1.2
           path: |
-            release/MT-EPS-TOPIK-Windows-v1.1.1.exe
+            release/MT-EPS-TOPIK-Windows-v1.1.2.exe
             release/windows-sha256.txt
             release/asar-files.txt
           if-no-files-found: error
