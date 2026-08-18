@@ -1,5 +1,5 @@
 {
-  "name": "TOPIK Flashcard Generator",
-  "description": "A Korean language flashcard generator for Myanmar students using Gemini AI to create vocabulary and grammar cards.",
+  "name": "MT EPS TOPIK",
+  "description": "MT EPS TOPIK admin studio for chapter-based official data, question generation, listening, and flashcard content.",
   "requestFramePermissions": []
 }

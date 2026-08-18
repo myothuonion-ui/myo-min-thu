@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { BookOpenIcon, PaperClipIcon, XMarkIcon } from '@heroicons/react/24/solid';
 import { extractKnowledgeAtoms, saveKnowledgeAtoms } from '../services/knowledgeImportService';
 import type { LogEntry } from '../services/geminiService';
+import { getProviderSettings } from '../services/appSettingsService';
 
 const chapters = Array.from({ length: 60 }, (_, index) => index + 1);
 
@@ -39,9 +40,8 @@ export const KnowledgeImportPanel: React.FC = () => {
     setPreviewCount(null);
     setLogs([]);
     try {
-      const geminiKey = (localStorage.getItem('user_gemini_api_key') || '').trim();
-      const glmKey = (localStorage.getItem('user_glm_api_key') || '').trim();
-      if (!geminiKey) throw new Error('Save your Gemini API key in Settings first.');
+      const settings = getProviderSettings();
+      if (!settings.geminiApiKey) throw new Error('Save your Gemini API key in Settings first.');
 
       let imageData: { mimeType: string; base64: string } | null = null;
       if (file) {
@@ -54,7 +54,7 @@ export const KnowledgeImportPanel: React.FC = () => {
         imageData = { mimeType: file.type || 'image/png', base64: dataUrl.split(',')[1] || '' };
       }
 
-      const atoms = await extractKnowledgeAtoms(chapter, sourceText, imageData, geminiKey, glmKey, addLog);
+      const atoms = await extractKnowledgeAtoms(chapter, sourceText, imageData, settings.geminiApiKey, settings.glmApiKey, addLog);
       setPreviewCount(atoms.length);
       const result = await saveKnowledgeAtoms(chapter, atoms, sourceLocation);
       setMessage(`Saved ${result.savedCount} verified knowledge atoms to Chapter ${chapter}${result.skippedCount ? ` • skipped ${result.skippedCount}` : ''}.`);
@@ -68,8 +68,8 @@ export const KnowledgeImportPanel: React.FC = () => {
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-950/45 p-4 backdrop-blur-md">
-      <div className="mx-auto my-6 max-w-2xl overflow-hidden rounded-[28px] border border-white/80 bg-white/90 p-5 shadow-[0_30px_100px_rgba(15,23,42,0.22)] backdrop-blur-2xl">
+    <div className="studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center overflow-hidden bg-slate-950/45 p-2 backdrop-blur-md sm:p-5" role="dialog" aria-modal="true" aria-label="Knowledge Import" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setOpen(false); }}>
+      <div className="studio-modal-panel max-h-[calc(100dvh-1rem)] w-full max-w-2xl overflow-y-auto rounded-[28px] border border-white/80 bg-white/95 p-4 shadow-[0_30px_100px_rgba(15,23,42,0.22)] backdrop-blur-2xl sm:max-h-[calc(100dvh-2.5rem)] sm:p-5">
         <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 pb-4">
           <div>
             <div className="flex items-center gap-2 text-xl font-black text-slate-950"><BookOpenIcon className="h-6 w-6 text-amber-600" /> Knowledge Bank Import</div>

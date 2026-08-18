@@ -1,0 +1,87 @@
+export type ProviderSettings = {
+  geminiApiKey: string;
+  glmApiKey: string;
+  cloudflareAccountId: string;
+  cloudflareApiToken: string;
+};
+
+export type WatermarkSettings = {
+  logo: string | null;
+  opacity: number;
+  scale: number;
+  radius: number;
+};
+
+const STORAGE_KEYS = {
+  geminiApiKey: 'user_gemini_api_key',
+  glmApiKey: 'user_glm_api_key',
+  cloudflareAccountId: 'user_cf_account_id',
+  cloudflareApiToken: 'user_cf_api_token',
+  watermarkLogo: 'global_watermark_logo',
+  watermarkSettings: 'global_watermark_settings',
+} as const;
+
+export const APP_SETTINGS_CHANGED_EVENT = 'topik:settings-updated';
+
+const defaultWatermark = {
+  opacity: 0.2,
+  scale: 1,
+  radius: 50,
+};
+
+function clamp(value: unknown, minimum: number, maximum: number, fallback: number) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(maximum, Math.max(minimum, number)) : fallback;
+}
+
+export function getProviderSettings(): ProviderSettings {
+  return {
+    geminiApiKey: (localStorage.getItem(STORAGE_KEYS.geminiApiKey) || '').trim(),
+    glmApiKey: (localStorage.getItem(STORAGE_KEYS.glmApiKey) || '').trim(),
+    cloudflareAccountId: (localStorage.getItem(STORAGE_KEYS.cloudflareAccountId) || '').trim(),
+    cloudflareApiToken: (localStorage.getItem(STORAGE_KEYS.cloudflareApiToken) || '').trim(),
+  };
+}
+
+export function saveProviderSettings(settings: ProviderSettings) {
+  localStorage.setItem(STORAGE_KEYS.geminiApiKey, settings.geminiApiKey.trim());
+  localStorage.setItem(STORAGE_KEYS.glmApiKey, settings.glmApiKey.trim());
+  localStorage.setItem(STORAGE_KEYS.cloudflareAccountId, settings.cloudflareAccountId.trim());
+  localStorage.setItem(STORAGE_KEYS.cloudflareApiToken, settings.cloudflareApiToken.trim());
+  notifyAppSettingsChanged();
+}
+
+export function getWatermarkSettings(): WatermarkSettings {
+  let saved: Record<string, unknown> = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.watermarkSettings) || '{}');
+  } catch {
+    saved = {};
+  }
+  return {
+    logo: localStorage.getItem(STORAGE_KEYS.watermarkLogo),
+    opacity: clamp(saved.opacity, 0.1, 1, defaultWatermark.opacity),
+    scale: clamp(saved.scale, 0.5, 2, defaultWatermark.scale),
+    radius: clamp(saved.radius, 0, 50, defaultWatermark.radius),
+  };
+}
+
+export function saveWatermarkSettings(settings: WatermarkSettings) {
+  if (settings.logo) localStorage.setItem(STORAGE_KEYS.watermarkLogo, settings.logo);
+  else localStorage.removeItem(STORAGE_KEYS.watermarkLogo);
+  localStorage.setItem(STORAGE_KEYS.watermarkSettings, JSON.stringify({
+    opacity: clamp(settings.opacity, 0.1, 1, defaultWatermark.opacity),
+    scale: clamp(settings.scale, 0.5, 2, defaultWatermark.scale),
+    radius: clamp(settings.radius, 0, 50, defaultWatermark.radius),
+  }));
+  notifyAppSettingsChanged();
+}
+
+export function notifyAppSettingsChanged() {
+  window.dispatchEvent(new CustomEvent(APP_SETTINGS_CHANGED_EVENT));
+}
+
+export function onAppSettingsChanged(listener: () => void) {
+  window.addEventListener(APP_SETTINGS_CHANGED_EVENT, listener);
+  return () => window.removeEventListener(APP_SETTINGS_CHANGED_EVENT, listener);
+}

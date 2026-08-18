@@ -1,0 +1,93 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '..');
+const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+
+test('branding and core web assets are bundled locally', () => {
+  const sourceHtml = read('index.html');
+  const builtHtml = read('dist/index.html');
+  assert.match(sourceHtml, /<title>MT EPS TOPIK<\/title>/);
+  assert.doesNotMatch(sourceHtml, /TOPIK Flashcard Generator/i);
+  assert.doesNotMatch(sourceHtml, /cdn\.tailwindcss|html2canvas\.hertzen|aistudiocdn/i);
+  assert.doesNotMatch(builtHtml, /cdn\.tailwindcss|html2canvas\.hertzen|aistudiocdn/i);
+  assert.match(builtHtml, /\.\/assets\/[^"']+\.css/);
+  assert.match(builtHtml, /\.\/assets\/[^"']+\.js/);
+});
+
+test('Generator has no duplicate credential form and reads shared Settings', () => {
+  const app = read('App.tsx');
+  const settings = read('components/AppSettingsPanel.tsx');
+  const service = read('services/appSettingsService.ts');
+  assert.doesNotMatch(app, /user_gemini_api_key|Gemini API Key \(Text & Logic\)|Save All Keys/);
+  assert.match(app, /getProviderSettings\(\)/);
+  assert.match(settings, /saveProviderSettings/);
+  assert.match(service, /user_gemini_api_key/);
+});
+
+test('all interactive panels share the top modal layer and scrolling contract', () => {
+  for (const file of [
+    'App.tsx',
+    'components/AppSettingsPanel.tsx',
+    'components/DatabaseDraftSaver.tsx',
+    'components/DatabaseSourcePanel.tsx',
+    'components/DesktopUpdatePanel.tsx',
+    'components/KnowledgeImportPanel.tsx',
+    'components/ListeningGeneratorPanel.tsx',
+  ]) {
+    const content = read(file);
+    assert.match(content, /studio-modal-layer/);
+    assert.match(content, /z-\[120\]/);
+    assert.match(content, /role="dialog"/);
+  }
+  assert.match(read('premium-shell.css'), /body:has\(\.studio-modal-layer\)/);
+});
+
+test('DB Source exposes Official Data, Generator Input, filters, and secure load actions', () => {
+  const panel = read('components/DatabaseSourcePanel.tsx');
+  const service = read('services/chapterKnowledgeService.ts');
+  const edge = read('supabase/functions/chapter-context/index.ts');
+  assert.match(panel, />Official Data</);
+  assert.match(panel, />Generator Input</);
+  assert.match(panel, /Chapter 1–60/);
+  assert.match(panel, /Select & Load/);
+  assert.match(service, /getContentAdminAccessToken/);
+  assert.match(service, /view=questions/);
+  assert.match(edge, /requireAdmin\(req\)/);
+  assert.match(edge, /content_admins\?select=email/);
+  assert.match(edge, /question_options/);
+  assert.match(edge, /question_solutions/);
+});
+
+test('Android shell bundles web assets and keeps native runtime bridges intact', () => {
+  const activity = read('android/app/src/main/java/com/mteps/topik/MainActivity.kt');
+  const server = read('android/app/src/main/java/com/mteps/topik/LocalAppServer.kt');
+  const updater = read('android/app/src/main/java/com/mteps/topik/EpsAndroidNative.kt');
+  const network = read('android/app/src/main/res/xml/network_security_config.xml');
+  const manifest = read('android/app/src/main/AndroidManifest.xml');
+  assert.match(activity, /domStorageEnabled = true/);
+  assert.match(activity, /WebChromeClient/);
+  assert.match(activity, /onShowFileChooser/);
+  assert.match(activity, /MIXED_CONTENT_NEVER_ALLOW/);
+  assert.match(server, /assets\.open\(path\)/);
+  assert.match(server, /\/api\/health/);
+  assert.match(server, /\/api\/glm-chat/);
+  assert.match(server, /\/api\/generate-image/);
+  assert.match(updater, /MessageDigest\.getInstance\("SHA-256"\)/);
+  assert.match(network, /cleartextTrafficPermitted="true"/);
+  assert.match(network, />127\.0\.0\.1</);
+  assert.match(manifest, /FileProvider/);
+  assert.match(manifest, /REQUEST_INSTALL_PACKAGES/);
+});
+
+test('Admin sessions remain refreshable and service-role secrets stay server-side', () => {
+  const auth = read('services/supabaseAdminAuthService.ts');
+  const saveDraft = read('supabase/functions/save-draft/index.ts');
+  assert.match(auth, /refresh_token/);
+  assert.match(auth, /refreshSession/);
+  assert.doesNotMatch(auth, /service_role/i);
+  assert.match(saveDraft, /SUPABASE_SECRET_KEYS/);
+  assert.match(saveDraft, /requireContentAdmin/);
+});

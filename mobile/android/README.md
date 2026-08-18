@@ -16,7 +16,7 @@ The Android app is now implemented as a real buildable project under `/android`.
 
 `.github/workflows/android-build.yml` builds:
 
-- `MT-EPS-TOPIK-Android-v1.1.6-test.apk` with package `com.mteps.topik.dev`, so it can be installed alongside an older production build for testing.
+- `MT-EPS-TOPIK-Android-v1.1.7-test.apk` with package `com.mteps.topik.dev`, so it can be installed alongside an older production build for testing.
 - A production release APK. It is signed automatically only when the permanent Android release signing secrets are configured in GitHub Actions; otherwise CI intentionally produces an unsigned release APK instead of inventing a new signing identity.
 
 ## Permanent release signing

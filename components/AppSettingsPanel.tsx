@@ -16,17 +16,15 @@ import {
   signOutContentAdmin,
   signUpContentAdmin,
 } from '../services/supabaseAdminAuthService';
+import {
+  getProviderSettings,
+  getWatermarkSettings,
+  saveProviderSettings,
+  saveWatermarkSettings,
+  type WatermarkSettings,
+} from '../services/appSettingsService';
 
-const WATERMARK_LOGO_KEY = 'global_watermark_logo';
-const WATERMARK_SETTINGS_KEY = 'global_watermark_settings';
-
-type WatermarkSettings = {
-  opacity: number;
-  scale: number;
-  radius: number;
-};
-
-const defaultWatermarkSettings: WatermarkSettings = {
+const defaultWatermarkSettings: Omit<WatermarkSettings, 'logo'> = {
   opacity: 0.2,
   scale: 1,
   radius: 50,
@@ -50,7 +48,7 @@ export const AppSettingsPanel: React.FC = () => {
   const [showCfToken, setShowCfToken] = useState(false);
 
   const [logo, setLogo] = useState<string | null>(null);
-  const [watermark, setWatermark] = useState<WatermarkSettings>(defaultWatermarkSettings);
+  const [watermark, setWatermark] = useState<Omit<WatermarkSettings, 'logo'>>(defaultWatermarkSettings);
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   const refreshStatus = useCallback(async () => {
@@ -64,17 +62,14 @@ export const AppSettingsPanel: React.FC = () => {
   }, []);
 
   const loadLocalSettings = useCallback(() => {
-    setGeminiKey(localStorage.getItem('user_gemini_api_key') || '');
-    setGlmKey(localStorage.getItem('user_glm_api_key') || '');
-    setCfAccountId(localStorage.getItem('user_cf_account_id') || '');
-    setCfToken(localStorage.getItem('user_cf_api_token') || '');
-    setLogo(localStorage.getItem(WATERMARK_LOGO_KEY));
-    try {
-      const raw = localStorage.getItem(WATERMARK_SETTINGS_KEY);
-      if (raw) setWatermark({ ...defaultWatermarkSettings, ...JSON.parse(raw) });
-    } catch {
-      setWatermark(defaultWatermarkSettings);
-    }
+    const provider = getProviderSettings();
+    const savedWatermark = getWatermarkSettings();
+    setGeminiKey(provider.geminiApiKey);
+    setGlmKey(provider.glmApiKey);
+    setCfAccountId(provider.cloudflareAccountId);
+    setCfToken(provider.cloudflareApiToken);
+    setLogo(savedWatermark.logo);
+    setWatermark({ opacity: savedWatermark.opacity, scale: savedWatermark.scale, radius: savedWatermark.radius });
   }, []);
 
   useEffect(() => {
@@ -100,24 +95,18 @@ export const AppSettingsPanel: React.FC = () => {
     return 'Not signed in';
   }, [status]);
 
-  const notifySettingsChanged = () => {
-    window.dispatchEvent(new CustomEvent('topik:settings-updated'));
-  };
-
   const saveApiSettings = () => {
-    localStorage.setItem('user_gemini_api_key', geminiKey.trim());
-    localStorage.setItem('user_glm_api_key', glmKey.trim());
-    localStorage.setItem('user_cf_account_id', cfAccountId.trim());
-    localStorage.setItem('user_cf_api_token', cfToken.trim());
-    notifySettingsChanged();
+    saveProviderSettings({
+      geminiApiKey: geminiKey,
+      glmApiKey: glmKey,
+      cloudflareAccountId: cfAccountId,
+      cloudflareApiToken: cfToken,
+    });
     setMessage('API settings saved.');
   };
 
   const saveWatermark = () => {
-    if (logo) localStorage.setItem(WATERMARK_LOGO_KEY, logo);
-    else localStorage.removeItem(WATERMARK_LOGO_KEY);
-    localStorage.setItem(WATERMARK_SETTINGS_KEY, JSON.stringify(watermark));
-    notifySettingsChanged();
+    saveWatermarkSettings({ logo, ...watermark });
     setMessage('Watermark settings saved.');
   };
 
@@ -195,8 +184,8 @@ export const AppSettingsPanel: React.FC = () => {
       </button>
 
       {open && (
-        <div className="fixed inset-0 z-[90] flex justify-end bg-slate-950/45 backdrop-blur-sm">
-          <div className="h-full w-full max-w-md overflow-y-auto bg-white shadow-2xl">
+        <div className="studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-sm sm:p-6" role="dialog" aria-modal="true" aria-label="Settings" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
+          <div className="studio-modal-panel max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl overflow-y-auto rounded-[26px] border border-white/80 bg-white shadow-[0_30px_100px_rgba(15,23,42,0.28)] sm:max-h-[calc(100dvh-3rem)]">
             <div className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 px-5 py-4 backdrop-blur">
               <div className="flex items-center justify-between gap-3">
                 <div>

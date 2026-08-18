@@ -1,7 +1,9 @@
 
 import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
+import html2canvas from 'html2canvas';
 import { FlashcardCanvas } from './components/FlashcardCanvas';
 import { generateFlashcardContent, LogEntry } from './services/geminiService';
+import { getProviderSettings, getWatermarkSettings } from './services/appSettingsService';
 import { FlashcardContent, FlashcardType, ExplanationData, ExplainLineData, QuestionData, GrammarData, TraditionalData, GrammarComparisonData } from './types';
 import { 
     CloudArrowDownIcon,
@@ -19,12 +21,7 @@ import {
     ChatBubbleLeftRightIcon,
     GlobeAsiaAustraliaIcon,
     MagnifyingGlassIcon,
-    KeyIcon,
-    EyeIcon,
-    EyeSlashIcon,
-    PhotoIcon,
     ArrowsPointingOutIcon,
-    FingerPrintIcon,
     ListBulletIcon,
     PuzzlePieceIcon,
     ScaleIcon,
@@ -33,12 +30,6 @@ import {
     PaintBrushIcon
 } from '@heroicons/react/24/solid';
 
-declare global {
-  interface Window {
-    html2canvas: (element: HTMLElement, options?: any) => Promise<HTMLCanvasElement>;
-  }
-}
-
 const App: React.FC = () => {
   // --- STATE ---
   const [input, setInput] = useState('');
@@ -46,24 +37,9 @@ const App: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [generationLogs, setGenerationLogs] = useState<LogEntry[]>([]);
   
-  // Custom API Key State
-  const [customApiKey, setCustomApiKey] = useState('');
-  const [glmApiKey, setGlmApiKey] = useState('');
-  const [cfAccountId, setCfAccountId] = useState('');
-  const [cfApiToken, setCfApiToken] = useState('');
-  const [showCfApiToken, setShowCfApiToken] = useState(false);
-  const [showApiSettings, setShowApiSettings] = useState(false);
-  const [showApiKey, setShowApiKey] = useState(false); // Toggle visibility
-  const [showGlmApiKey, setShowGlmApiKey] = useState(false);
-  
   // Question Number State (For Line Mode mainly)
   const [questionNumber, setQuestionNumber] = useState('');
   
-  // --- GLOBAL WATERMARK STATE ---
-  const [globalLogo, setGlobalLogo] = useState<string | null>(null);
-  const [globalLogoSettings, setGlobalLogoSettings] = useState({ opacity: 0.2, scale: 1, radius: 50 });
-  const globalLogoInputRef = useRef<HTMLInputElement>(null);
-
   // Data State
   const [data, setData] = useState<FlashcardContent | null>(null);
   
@@ -95,26 +71,6 @@ const App: React.FC = () => {
   // Refs for CAPTURE
   const captureRef1 = useRef<HTMLDivElement>(null);
 
-  // --- INIT: Load API Key ---
-  useEffect(() => {
-    const savedKey = localStorage.getItem('user_gemini_api_key');
-    if (savedKey) {
-        setCustomApiKey(savedKey);
-    }
-    const savedGlmKey = localStorage.getItem('user_glm_api_key');
-    if (savedGlmKey) {
-        setGlmApiKey(savedGlmKey);
-    }
-    const savedCfAcc = localStorage.getItem('user_cf_account_id');
-    if (savedCfAcc) {
-        setCfAccountId(savedCfAcc);
-    }
-    const savedCfTok = localStorage.getItem('user_cf_api_token');
-    if (savedCfTok) {
-        setCfApiToken(savedCfTok);
-    }
-  }, []);
-
   // --- EFFECT: Clear File on Mode Change ---
   useEffect(() => {
     setSelectedFile(null);
@@ -123,46 +79,33 @@ const App: React.FC = () => {
     setQuestionNumber(''); 
   }, [mode]);
 
-  // Update state on typing
-  const handleApiKeyChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      setCustomApiKey(e.target.value);
-  };
-  const handleGlmApiKeyChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      setGlmApiKey(e.target.value);
-  };
+  useEffect(() => {
+    const loadGeneratedContent = (event: Event) => {
+      const content = (event as CustomEvent<FlashcardContent>).detail;
+      if (!content?.type) return;
+      setMode(content.type);
+      setData(content);
+      setExplanationDraft(null);
+      setIsMenuOpen(false);
+      setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }), 100);
+    };
+    window.addEventListener('topik:load-generator-content', loadGeneratedContent as EventListener);
+    return () => window.removeEventListener('topik:load-generator-content', loadGeneratedContent as EventListener);
+  }, []);
 
-  // Save to storage on button click
-  const saveApiKeyToStorage = () => {
-      const trimmed = customApiKey.trim();
-      setCustomApiKey(trimmed);
-      localStorage.setItem('user_gemini_api_key', trimmed);
-      const trimmedGlm = glmApiKey.trim();
-      setGlmApiKey(trimmedGlm);
-      localStorage.setItem('user_glm_api_key', trimmedGlm);
-      
-      const trimmedCfAcc = cfAccountId.trim();
-      setCfAccountId(trimmedCfAcc);
-      localStorage.setItem('user_cf_account_id', trimmedCfAcc);
-      
-      const trimmedCfTok = cfApiToken.trim();
-      setCfApiToken(trimmedCfTok);
-      localStorage.setItem('user_cf_api_token', trimmedCfTok);
-      
-      alert("API Keys Saved Successfully!");
-  };
-  
-  // --- GLOBAL WATERMARK HANDLERS ---
-  const handleGlobalLogoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (e.target.files && e.target.files[0]) {
-          const file = e.target.files[0];
-          const reader = new FileReader();
-          reader.onloadend = () => {
-              const base64 = (reader.result as string).split(',')[1];
-              setGlobalLogo(base64);
-          };
-          reader.readAsDataURL(file);
-      }
-  };
+  useEffect(() => {
+    if (!isMenuOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsMenuOpen(false);
+    };
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [isMenuOpen]);
 
   // --- MENU / MODES CONFIG ---
   const modes = [
@@ -274,6 +217,7 @@ const App: React.FC = () => {
   // --- GENERATE LOGIC ---
   const handleGenerate = async () => {
     if (!input.trim() && !selectedFile && mode !== 'motivation') return;
+    const providerSettings = getProviderSettings();
     
     setLoading(true);
     setGenerationLogs([]);
@@ -300,7 +244,10 @@ const App: React.FC = () => {
       // Trim inputs before sending
       const result = await generateFlashcardContent(
           input, mode, imageData, motivationHistory, 
-          customApiKey.trim(), glmApiKey.trim(), cfAccountId.trim(), cfApiToken.trim(),
+          providerSettings.geminiApiKey,
+          providerSettings.glmApiKey,
+          providerSettings.cloudflareAccountId,
+          providerSettings.cloudflareApiToken,
           (log) => {
               setGenerationLogs(prev => {
                   const existing = prev.findIndex(l => l.step === log.step);
@@ -319,11 +266,15 @@ const App: React.FC = () => {
            (result as any).question_number = questionNumber.trim();
       }
       
-      // --- INJECT GLOBAL WATERMARK ---
-      // If the user has set a global logo in the menu, apply it to the result
-      if (globalLogo) {
-          (result as any).logo = globalLogo;
-          (result as any).logo_settings = globalLogoSettings;
+      // Apply the single shared Settings watermark without changing card templates.
+      const watermark = getWatermarkSettings();
+      if (watermark.logo) {
+          (result as any).logo = watermark.logo;
+          (result as any).logo_settings = {
+              opacity: watermark.opacity,
+              scale: watermark.scale,
+              radius: watermark.radius,
+          };
       }
 
       // If Traditional mode specific logic
@@ -378,10 +329,10 @@ const App: React.FC = () => {
 
       // Check for common specific error strings/codes
       if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota")) {
-          if (customApiKey.trim().length > 0) {
+          if (providerSettings.geminiApiKey.length > 0) {
               msg = "Your Custom API Key has reached its limit. Please try another key.";
           } else {
-              msg = "Default API Limit Reached. Please use your own Gemini API Key in the Menu settings.";
+              msg = "Gemini API limit reached. Add or replace the key in Settings → API Keys.";
           }
       } else if (msg.includes("403") || msg.includes("PERMISSION_DENIED")) {
           msg = "Access Denied. Image generation requires a Paid/Billing-enabled API Key now. Google has restricted free-tier keys from generating images. Text features will still work, but image cards require a paid key.";
@@ -408,7 +359,7 @@ const App: React.FC = () => {
 
   // --- DOWNLOAD LOGIC ---
   const handleDownload = async (targetRef: React.RefObject<HTMLDivElement | null>) => {
-    if (!targetRef.current || !window.html2canvas) return;
+    if (!targetRef.current) return;
     try {
       // Determine explicit background color
       let captureBg = null;
@@ -435,7 +386,7 @@ const App: React.FC = () => {
       const fileType = isRemaster ? 'image/jpeg' : 'image/png';
       const fileExt = isRemaster ? 'jpg' : 'png';
 
-      const canvas = await window.html2canvas(targetRef.current, {
+      const canvas = await html2canvas(targetRef.current, {
         scale: downloadScale, 
         backgroundColor: captureBg, 
         useCORS: true,
@@ -461,6 +412,7 @@ const App: React.FC = () => {
       <div className="sticky top-0 z-40 bg-white/80 backdrop-blur-md border-b border-gray-200 px-4 py-3 flex items-center justify-between">
           <button 
              onClick={() => setIsMenuOpen(true)}
+             aria-label="Choose card type"
              className="p-2 hover:bg-gray-100 rounded-lg active:scale-95 transition-transform"
           >
              {/* 5-Line Custom Icon */}
@@ -480,227 +432,59 @@ const App: React.FC = () => {
           <div className="w-8"></div> {/* Spacer for center alignment */}
       </div>
 
-      {/* 2. SIDE DRAWER NAVIGATION (Smooth Transition) */}
-      <div className={`fixed inset-0 z-50 flex ${isMenuOpen ? 'pointer-events-auto' : 'pointer-events-none'}`}>
-          {/* Overlay with Fade Transition */}
-          <div 
-            className={`absolute inset-0 bg-black/40 backdrop-blur-sm transition-opacity duration-500 ease-in-out ${isMenuOpen ? 'opacity-100' : 'opacity-0'}`}
-            onClick={() => setIsMenuOpen(false)}
-          ></div>
-          
-          {/* Menu Panel with Smooth Slide Transition */}
-          <div 
-            className={`relative bg-white w-[85%] max-w-sm h-full shadow-2xl flex flex-col overflow-y-auto transform transition-transform duration-500 ease-[cubic-bezier(0.25,1,0.5,1)] ${isMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}
-          >
-              <div className="p-6 flex justify-between items-center border-b border-gray-100 shrink-0">
-                  <span className="text-2xl font-bold text-gray-900">Select Mode</span>
-                  <button onClick={() => setIsMenuOpen(false)} className="p-2 bg-gray-100 rounded-full hover:bg-gray-200 transition-colors">
-                      <XMarkIcon className="w-6 h-6 text-gray-500" />
-                  </button>
+      {/* Card type chooser: one centered layer above the app shell on every screen size. */}
+      {isMenuOpen && (
+        <div
+          className="studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-md sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Choose a card type"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setIsMenuOpen(false); }}
+        >
+          <section className="studio-modal-panel max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl overflow-y-auto rounded-[26px] border border-white/80 bg-white shadow-[0_30px_100px_rgba(15,23,42,0.30)] sm:max-h-[calc(100dvh-3rem)]">
+            <header className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-slate-200/80 bg-white/95 px-4 py-4 backdrop-blur-xl sm:px-6">
+              <div>
+                <h2 className="text-xl font-black text-slate-950">Choose card type</h2>
+                <p className="mt-1 text-xs font-semibold text-slate-500">Select the output you want to generate. Card template designs remain unchanged.</p>
               </div>
-              
-              <div className="p-4 flex flex-col gap-2">
-                  {modes.map((m) => (
-                      <button
-                        key={m.id}
-                        onClick={() => {
-                            setMode(m.id as FlashcardType);
-                            setIsMenuOpen(false);
-                            setData(null); // Clear previous card
-                            setExplanationDraft(null);
-                        }}
-                        className={`text-left p-4 rounded-xl flex items-center gap-4 transition-all duration-300
-                            ${mode === m.id 
-                                ? 'bg-indigo-50 border-2 border-indigo-500 text-indigo-700 shadow-sm' 
-                                : 'bg-gray-50 border border-transparent text-gray-600 hover:bg-gray-100'
-                            }`}
-                      >
-                          <div className={`p-2 rounded-full transition-colors ${mode === m.id ? 'bg-white' : 'bg-gray-200'}`}>
-                            <m.icon className={`w-6 h-6 ${mode === m.id ? 'text-indigo-600' : 'text-gray-500'}`} />
-                          </div>
-                          <div>
-                              <div className="font-bold text-lg">{m.label}</div>
-                              <div className="text-xs opacity-70">{m.desc}</div>
-                          </div>
-                      </button>
-                  ))}
-                  
-                  {/* --- GLOBAL WATERMARK SETTINGS IN MENU --- */}
-                  <div className="mt-4 p-4 bg-slate-50 rounded-xl border border-slate-200">
-                        <label className="text-xs font-bold text-gray-500 uppercase mb-3 flex items-center justify-between">
-                            <span>Global Watermark / Logo</span>
-                            <button 
-                                onClick={() => globalLogoInputRef.current?.click()}
-                                className="text-indigo-600 flex items-center gap-1 hover:underline text-xs"
-                            >
-                                <FingerPrintIcon className="w-4 h-4" /> {globalLogo ? "Change Logo" : "Upload Logo"}
-                            </button>
-                            <input 
-                                type="file" 
-                                ref={globalLogoInputRef} 
-                                className="hidden" 
-                                accept="image/*" 
-                                onChange={handleGlobalLogoChange}
-                            />
-                        </label>
-                        
-                        {/* Preview & Controls */}
-                        {globalLogo && (
-                            <div className="flex flex-col gap-3">
-                                <div className="flex gap-4 items-center bg-white p-2 rounded-lg border border-slate-100">
-                                    <div 
-                                        className="w-12 h-12 border border-slate-200 overflow-hidden bg-slate-50 flex items-center justify-center"
-                                        style={{ borderRadius: `${globalLogoSettings.radius}%` }}
-                                    >
-                                        <img src={`data:image/png;base64,${globalLogo}`} alt="Logo" className="w-full h-full object-cover" />
-                                    </div>
-                                    <button onClick={() => setGlobalLogo(null)} className="text-rose-500 text-xs font-bold hover:underline">Remove</button>
-                                </div>
-                                
-                                {/* Sliders */}
-                                <div className="space-y-2">
-                                     <div>
-                                        <div className="flex justify-between text-xs text-slate-500 mb-1">
-                                            <span>Opacity</span>
-                                            <span>{Math.round(globalLogoSettings.opacity * 100)}%</span>
-                                        </div>
-                                        <input 
-                                            type="range" min="0.1" max="1" step="0.1"
-                                            value={globalLogoSettings.opacity}
-                                            onChange={(e) => setGlobalLogoSettings({ ...globalLogoSettings, opacity: parseFloat(e.target.value) })}
-                                            className="w-full h-1 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
-                                        />
-                                     </div>
-                                     <div>
-                                        <div className="flex justify-between text-xs text-slate-500 mb-1">
-                                            <span>Size</span>
-                                            <span>{globalLogoSettings.scale}x</span>
-                                        </div>
-                                        <input 
-                                            type="range" min="0.5" max="2.0" step="0.1"
-                                            value={globalLogoSettings.scale}
-                                            onChange={(e) => setGlobalLogoSettings({ ...globalLogoSettings, scale: parseFloat(e.target.value) })}
-                                            className="w-full h-1 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
-                                        />
-                                     </div>
-                                     <div>
-                                        <div className="flex justify-between text-xs text-slate-500 mb-1">
-                                            <span>Roundness (Radius)</span>
-                                            <span>{Math.round(globalLogoSettings.radius * 2)}%</span>
-                                        </div>
-                                        <input 
-                                            type="range" min="0" max="50" step="1"
-                                            value={globalLogoSettings.radius}
-                                            onChange={(e) => setGlobalLogoSettings({ ...globalLogoSettings, radius: parseFloat(e.target.value) })}
-                                            className="w-full h-1 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
-                                        />
-                                     </div>
-                                </div>
-                            </div>
-                        )}
-                        {!globalLogo && <div className="text-xs text-slate-400 italic text-center py-2">No watermark selected</div>}
-                  </div>
+              <button type="button" onClick={() => setIsMenuOpen(false)} className="shrink-0 rounded-full bg-slate-100 p-2.5 text-slate-600 transition hover:bg-slate-200" aria-label="Close card type chooser">
+                <XMarkIcon className="h-5 w-5" />
+              </button>
+            </header>
 
+            <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2 sm:gap-3 sm:p-6 lg:grid-cols-3">
+              {modes.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setMode(item.id as FlashcardType);
+                    setIsMenuOpen(false);
+                    setData(null);
+                    setExplanationDraft(null);
+                  }}
+                  className={`flex min-h-24 items-center gap-3 rounded-2xl border p-4 text-left transition ${mode === item.id ? 'border-indigo-300 bg-gradient-to-br from-indigo-50 to-violet-50 text-indigo-800 shadow-sm' : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-200 hover:bg-slate-50'}`}
+                >
+                  <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${mode === item.id ? 'bg-white text-indigo-600 shadow-sm' : 'bg-slate-100 text-slate-500'}`}>
+                    <item.icon className="h-6 w-6" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-extrabold">{item.label}</span>
+                    <span className="mt-1 block text-[11px] font-semibold leading-snug text-slate-400">{item.desc}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
 
-              </div>
-              {/* API Key Settings Area */}
-              <div className="p-6 bg-slate-50 border-t border-slate-200 shrink-0">
-                  <button 
-                      onClick={() => setShowApiSettings(!showApiSettings)}
-                      className="w-full flex items-center justify-between mb-3 text-slate-700 hover:text-indigo-600 transition-colors"
-                  >
-                      <div className="flex items-center gap-2">
-                          <KeyIcon className="w-5 h-5" />
-                          <span className="font-bold text-sm uppercase">API Settings & Keys</span>
-                      </div>
-                      <span className="text-xl leading-none">{showApiSettings ? '−' : '+'}</span>
-                  </button>
-                  
-                  {showApiSettings && (
-                  <div className="flex flex-col gap-4">
-                      {/* Gemini */}
-                      <div className="flex flex-col gap-1">
-                          <label className="text-xs font-bold text-slate-600">Gemini API Key (Text & Logic)</label>
-                          <div className="relative">
-                              <input 
-                                  type={showApiKey ? "text" : "password"}
-                                  placeholder="Gemini API Key"
-                                  value={customApiKey}
-                                  onChange={handleApiKeyChange}
-                                  className="w-full p-3 pr-10 rounded-xl border border-slate-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 transition-all font-mono"
-                              />
-                              <button 
-                                onClick={() => setShowApiKey(!showApiKey)}
-                                className="absolute right-3 top-3 text-gray-400 hover:text-gray-600"
-                              >
-                                 {showApiKey ? <EyeSlashIcon className="w-4 h-4" /> : <EyeIcon className="w-4 h-4" />}
-                              </button>
-                          </div>
-                          <p className="text-[10px] text-slate-500">Required for text generation (vocab, grammar, translation).</p>
-                      </div>
-
-                      {/* GLM-5.2 */}
-                      <div className="flex flex-col gap-1">
-                          <label className="text-xs font-bold text-slate-600">Nvidia Key (z-ai/glm-5.2) [Optional]</label>
-                          <div className="relative">
-                              <input 
-                                  type={showGlmApiKey ? "text" : "password"}
-                                  placeholder="nvapi-..."
-                                  value={glmApiKey}
-                                  onChange={(e) => setGlmApiKey(e.target.value)}
-                                  className="w-full p-3 pr-10 rounded-xl border border-slate-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 transition-all font-mono"
-                              />
-                              <button 
-                                onClick={() => setShowGlmApiKey(!showGlmApiKey)}
-                                className="absolute right-3 top-3 text-gray-400 hover:text-gray-600"
-                              >
-                                 {showGlmApiKey ? <EyeSlashIcon className="w-4 h-4" /> : <EyeIcon className="w-4 h-4" />}
-                              </button>
-                          </div>
-                      </div>
-
-                      {/* Cloudflare */}
-                      <div className="flex flex-col gap-1 mt-2 border-t pt-3">
-                          <label className="text-xs font-bold text-slate-600">Cloudflare Account ID (Image Gen)</label>
-                          <input 
-                              type="text"
-                              value={cfAccountId}
-                              onChange={(e) => setCfAccountId(e.target.value)}
-                              placeholder="Account ID"
-                              className="w-full p-3 rounded-xl border border-slate-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 transition-all font-mono"
-                          />
-                      </div>
-                      <div className="flex flex-col gap-1">
-                          <label className="text-xs font-bold text-slate-600">Cloudflare API Token (Image Gen)</label>
-                          <div className="relative">
-                              <input 
-                                  type={showCfApiToken ? "text" : "password"}
-                                  value={cfApiToken}
-                                  onChange={(e) => setCfApiToken(e.target.value)}
-                                  placeholder="API Token"
-                                  className="w-full p-3 pr-10 rounded-xl border border-slate-300 bg-white text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 transition-all font-mono"
-                              />
-                              <button 
-                                onClick={() => setShowCfApiToken(!showCfApiToken)}
-                                className="absolute right-3 top-3 text-gray-400 hover:text-gray-600"
-                              >
-                                 {showCfApiToken ? <EyeSlashIcon className="w-4 h-4" /> : <EyeIcon className="w-4 h-4" />}
-                              </button>
-                          </div>
-                          <p className="text-[10px] text-slate-500">Required for Visual Word Quiz & Image Remaster (Flux-2 model).</p>
-                      </div>
-                      
-                      <button 
-                          onClick={saveApiKeyToStorage}
-                          className="mt-2 bg-indigo-600 text-white px-4 py-3 rounded-xl font-bold text-sm hover:bg-indigo-700 active:scale-95 transition-all shadow-md"
-                      >
-                          Save All Keys
-                      </button>
-                  </div>
-                  )}
-              </div>
-          </div>
-      </div>
+            <footer className="sticky bottom-0 flex flex-col gap-3 border-t border-slate-200/80 bg-slate-50/95 px-4 py-3 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between sm:px-6">
+              <p className="text-xs font-semibold text-slate-500">API credentials and watermark are managed once in Settings.</p>
+              <button type="button" onClick={() => { setIsMenuOpen(false); window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'api' })); }} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-extrabold text-indigo-700 shadow-sm">
+                Open API Settings
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
 
       {/* 3. MAIN CONTENT */}
       <div className="max-w-md mx-auto px-4 py-6 flex flex-col gap-6">
@@ -807,13 +591,13 @@ const App: React.FC = () => {
                         <ExclamationTriangleIcon className="w-5 h-5 mt-0.5 shrink-0" />
                         <p className="text-sm font-bold text-wrap break-words">{error}</p>
                     </div>
-                    {/* If error is about quota, show quick link to open menu */}
-                    {error.includes("Menu") || error.includes("Access Denied") ? (
+                    {/* Provider errors always route to the one shared Settings panel. */}
+                    {error.includes("API") || error.includes("Access Denied") || error.includes("quota") ? (
                          <button 
-                            onClick={() => setIsMenuOpen(true)}
+                            onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'api' }))}
                             className="mt-1 text-xs bg-rose-100 hover:bg-rose-200 text-rose-800 py-2 px-4 rounded-lg font-bold w-fit transition-colors"
                          >
-                            Open Settings to Check Key
+                            Open API Settings
                          </button>
                     ) : null}
                 </div>

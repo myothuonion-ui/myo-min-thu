@@ -55,7 +55,8 @@ export const DatabaseDraftSaver: React.FC = () => {
   }, [refreshStatus]);
 
   const openAccountSettings = () => {
-    window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'account' }));
+    setIsOpen(false);
+    window.setTimeout(() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'account' })), 0);
   };
 
   const handleSave = async () => {
@@ -78,8 +79,8 @@ export const DatabaseDraftSaver: React.FC = () => {
   const isDatabaseSource = Boolean(content && (content as any).source_mode === 'database');
 
   return (
-    <div className="fixed inset-0 z-[85] flex justify-end bg-slate-950/35 backdrop-blur-sm" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsOpen(false); }}>
-      <section className="h-full w-full max-w-md overflow-y-auto border-l border-white/80 bg-white/92 shadow-[-30px_0_90px_rgba(15,23,42,0.18)] backdrop-blur-2xl">
+    <div className="studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 p-2 backdrop-blur-sm sm:p-5" role="dialog" aria-modal="true" aria-label="Content Bank" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsOpen(false); }}>
+      <section className="studio-modal-panel max-h-[calc(100dvh-1rem)] w-full max-w-2xl overflow-y-auto rounded-[26px] border border-white/80 bg-white/95 shadow-[0_30px_100px_rgba(15,23,42,0.24)] backdrop-blur-2xl sm:max-h-[calc(100dvh-2.5rem)]">
         <div className="sticky top-0 z-10 border-b border-slate-200/80 bg-white/85 px-5 py-4 backdrop-blur-xl">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">

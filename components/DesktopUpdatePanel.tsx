@@ -82,8 +82,8 @@ export const DesktopUpdatePanel: React.FC = () => {
   const installingStage = progress?.stage === 'installing';
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-md">
-      <div className="w-full max-w-md overflow-hidden rounded-[28px] border border-white/80 bg-white/92 p-5 shadow-[0_30px_100px_rgba(15,23,42,0.22)] backdrop-blur-2xl">
+    <div className="studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-md" role="dialog" aria-modal="true" aria-label="App Updates" onMouseDown={(event) => { if (event.target === event.currentTarget && !installing) setOpen(false); }}>
+      <div className="studio-modal-panel max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto rounded-[28px] border border-white/80 bg-white/95 p-5 shadow-[0_30px_100px_rgba(15,23,42,0.22)] backdrop-blur-2xl">
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="text-xl font-black text-slate-950">MT EPS TOPIK</div>

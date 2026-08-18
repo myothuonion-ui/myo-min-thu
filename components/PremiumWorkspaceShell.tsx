@@ -71,6 +71,7 @@ export const PremiumWorkspaceShell: React.FC = () => {
   };
 
   return (
+    <>
     <aside className="premium-sidebar fixed inset-y-0 left-0 z-[65] flex w-[236px] flex-col border-r border-white/70 bg-white/70 px-3 py-4 shadow-[20px_0_60px_rgba(36,34,74,0.08)] backdrop-blur-2xl">
       <div className="premium-brand-card mb-4 rounded-[22px] border border-white/80 bg-white/75 p-3 shadow-sm">
         <div className="flex items-center gap-3">
@@ -127,5 +128,23 @@ export const PremiumWorkspaceShell: React.FC = () => {
         </button>
       </div>
     </aside>
+
+    <nav className="premium-mobile-nav fixed inset-x-2 bottom-2 z-[70] hidden items-center gap-0.5 overflow-hidden rounded-2xl border border-white/80 bg-white/90 p-1.5 shadow-[0_18px_50px_rgba(15,23,42,0.20)] backdrop-blur-2xl" aria-label="Workspace navigation">
+      {navItems.map((item) => {
+        const Icon = item.icon;
+        const selected = active === item.id;
+        return (
+          <button key={item.id} type="button" onClick={() => openWorkspace(item.id)} className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 text-[9px] font-extrabold transition ${selected ? 'bg-indigo-50 text-indigo-700' : 'text-slate-500'}`}>
+            <Icon className="h-5 w-5" />
+            <span>{item.id === 'database' ? 'Official' : item.label}</span>
+          </button>
+        );
+      })}
+      <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'account' }))} className="flex min-w-[62px] flex-1 flex-col items-center justify-center gap-1 rounded-xl px-2 py-2 text-[9px] font-extrabold text-slate-500">
+        <Cog6ToothIcon className="h-5 w-5" />
+        <span>Settings</span>
+      </button>
+    </nav>
+    </>
   );
 };

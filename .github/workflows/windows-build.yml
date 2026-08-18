@@ -16,9 +16,9 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-          cache-dependency-path: package.json
+          cache-dependency-path: package-lock.json
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Read app version
         shell: pwsh
         run: |
@@ -28,6 +28,8 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run desktop:dist
+      - name: Verify types and runtime contracts
+        run: npm run typecheck && npm test
       - name: Verify packaged files
         shell: pwsh
         run: |
