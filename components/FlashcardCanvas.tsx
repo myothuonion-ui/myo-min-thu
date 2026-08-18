@@ -13,6 +13,7 @@ import { CardSimpleLine } from './CardSimpleLine';
 import { CardQuizWord } from './CardQuizWord';
 import { CardGrammarComparison } from './CardGrammarComparison';
 import { CardImageEnhance } from './CardImageEnhance';
+import { CardListening } from './CardListening';
 
 interface Props {
   data: FlashcardContent;
@@ -28,82 +29,61 @@ export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page }
   }, [data]);
 
   useLayoutEffect(() => {
-      // Reset before measuring
       setMeasuredHeight(null);
       if (data.type === 'reading' || data.type === 'blank') {
-          // A small timeout to ensure DOM is fully painted with dynamic content
           const timer = setTimeout(() => {
               if (innerRef.current) {
-                  const scrollH = innerRef.current.scrollHeight;
-                  // We only care if it exceeds the base height
-                  setMeasuredHeight(scrollH);
+                  setMeasuredHeight(innerRef.current.scrollHeight);
               }
           }, 100);
           return () => clearTimeout(timer);
-      } else {
-          setMeasuredHeight(null);
       }
+      setMeasuredHeight(null);
   }, [data]);
 
-  
   let width = 1640;
-  let height = 1900; 
+  let height = 1900;
 
-  // Specific sizing for different modes
   if (data.type === 'vocab') {
-      width = 1640;
       height = 2048;
   } else if (data.type === 'multi_meaning') {
-      // Balanced Grid Layout: 2100px provides good space for 1-3 columns
-      width = 1640;
-      height = 2100; 
+      height = 2100;
   } else if (data.type === 'grammar') {
-      // Portrait 2K Resolution for Single Page layout
-      width = 1640;
-      height = 2100; 
+      height = 2100;
   } else if (data.type === 'motivation') {
-      width = 1640;
-      height = 1900; 
+      height = 1900;
   } else if (data.type === 'explanation') {
-      width = 1640;
-      height = 2300; 
+      height = 2300;
   } else if (data.type === 'explain_line') {
-      // User Requested "1080px". We use 1080x1600 (typical mobile/story ratio)
       width = 1080;
-      height = 1600; 
+      height = 1600;
   } else if (data.type === 'line') {
-      width = 1640;
-      height = 1450; // Compact for Line mode 2K
+      height = 1450;
   } else if (data.type === 'traditional') {
-      width = 1640;
-      height = 2048; // Classic poster ratio
-  } else if (data.type === 'simple_line') {
+      height = 2048;
+  } else if (data.type === 'simple_line' || data.type === 'quiz_word' || data.type === 'image_enhance') {
       width = 1920;
-      height = 1080; // 16:9 Landscape for Google Forms
-  } else if (data.type === 'quiz_word') {
-      width = 1920;
-      height = 1080; // 16:9 Landscape for Visual Quiz
+      height = 1080;
   } else if (data.type === 'grammar_comparison') {
+      height = 2048;
+  } else if (data.type === 'listening') {
       width = 1640;
-      height = 2048; // Portrait for detail
-  } else if (data.type === 'image_enhance') {
-      // UPDATED: 1920x1080 (FHD) for native compatibility with Flash model
-      width = 1920;
-      height = 1080; 
+      height = 2048;
   }
 
-  let bgStyle = '#ffffff'; // Default
+  let bgStyle = '#ffffff';
   switch(data.type) {
       case 'grammar': bgStyle = '#cceac1'; break;
       case 'blank':
       case 'reading': bgStyle = '#cceac1'; break;
-      case 'line': bgStyle = '#f1f5f9'; break; // Slate-100 for 3D card contrast
+      case 'listening': bgStyle = '#ffffff'; break;
+      case 'line': bgStyle = '#f1f5f9'; break;
       case 'multi_meaning': bgStyle = '#fff1f2'; break;
       case 'explanation': bgStyle = '#f8fafc'; break;
-      case 'explain_line': bgStyle = '#cceac1'; break; // Updated to match request
-      case 'motivation': bgStyle = 'transparent'; break; // Component handles background
-      case 'traditional': bgStyle = '#cceac1'; break; // UPDATED to match user request
-      case 'simple_line': bgStyle = '#ffffff'; break; // Clean White
+      case 'explain_line': bgStyle = '#cceac1'; break;
+      case 'motivation': bgStyle = 'transparent'; break;
+      case 'traditional': bgStyle = '#cceac1'; break;
+      case 'simple_line': bgStyle = '#ffffff'; break;
       case 'quiz_word': bgStyle = '#ffffff'; break;
       case 'grammar_comparison': bgStyle = '#f8fafc'; break;
       case 'image_enhance': bgStyle = '#f8fafc'; break;
@@ -117,6 +97,7 @@ export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page }
           case 'blank':
           case 'reading':
           case 'line': return <CardQuestion data={data as any} />;
+          case 'listening': return <CardListening data={data} />;
           case 'multi_meaning': return <CardMultiMeaning data={data} />;
           case 'motivation': return <CardMotivation data={data} />;
           case 'explanation': return <CardExplanation data={data} />;
@@ -131,7 +112,7 @@ export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page }
   };
 
   return (
-    <div 
+    <div
       ref={ref}
       id={`capture-target-${page || 1}`}
       className={`bg-white text-gray-800 relative shadow-2xl overflow-hidden box-border flex flex-col shrink-0 ${data.type === 'reading' ? 'min-h-[1900px]' : ''}`}
@@ -142,19 +123,18 @@ export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page }
         background: bgStyle
       }}
     >
-      {/* --- GLOBAL WATERMARK RENDERER --- */}
       {data.logo && (
           <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[60] pointer-events-none select-none">
-              <div 
+              <div
                   className="w-[420px] h-[420px] flex items-center justify-center overflow-hidden"
-                  style={{ 
+                  style={{
                       transform: `scale(${data.logo_settings?.scale || 1})`,
-                      borderRadius: `${data.logo_settings?.radius ?? 50}%` 
+                      borderRadius: `${data.logo_settings?.radius ?? 50}%`
                     }}
               >
-                  <img 
-                      src={`data:image/png;base64,${data.logo}`} 
-                      alt="Watermark" 
+                  <img
+                      src={`data:image/png;base64,${data.logo}`}
+                      alt="Watermark"
                       className="w-full h-full object-cover"
                       style={{ opacity: data.logo_settings?.opacity || 0.2 }}
                   />
