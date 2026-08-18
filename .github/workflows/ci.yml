@@ -17,5 +17,9 @@ jobs:
           cache-dependency-path: package.json
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+      - name: Verify Electron scripts
+        run: |
+          node --check desktop/main.cjs
+          node --check desktop/preload.cjs
       - name: Build app
         run: npm run build

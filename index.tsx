@@ -8,7 +8,10 @@ import { DatabaseSourcePanel } from './components/DatabaseSourcePanel';
 import { KnowledgeImportPanel } from './components/KnowledgeImportPanel';
 import { DesktopUpdatePanel } from './components/DesktopUpdatePanel';
 import { PremiumWorkspaceShell } from './components/PremiumWorkspaceShell';
+import { installAndroidUpdaterBridge } from './services/androidNativeUpdater';
 import './premium-shell.css';
+
+installAndroidUpdaterBridge();
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
