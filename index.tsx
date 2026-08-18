@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { AppSettingsPanel } from './components/AppSettingsPanel';
 import { DatabaseDraftSaver } from './components/DatabaseDraftSaver';
 import { ListeningGeneratorPanel } from './components/ListeningGeneratorPanel';
 import { DatabaseSourcePanel } from './components/DatabaseSourcePanel';
@@ -16,6 +17,7 @@ const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>
     <App />
+    <AppSettingsPanel />
     <DesktopUpdatePanel />
     <DatabaseSourcePanel />
     <KnowledgeImportPanel />
