@@ -1,6 +1,8 @@
 name: Windows installer
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -17,6 +19,11 @@ jobs:
           cache-dependency-path: package.json
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+      - name: Read app version
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build Windows installer
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -33,15 +40,16 @@ jobs:
       - name: Calculate SHA-256
         shell: pwsh
         run: |
-          $file = "release/MT-EPS-TOPIK-Windows-v1.1.2.exe"
+          $file = "release/MT-EPS-TOPIK-Windows-v${{ env.APP_VERSION }}.exe"
+          if (!(Test-Path $file)) { throw "installer not found: $file" }
           $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
           "WINDOWS_SHA256=$hash" | Tee-Object -FilePath release/windows-sha256.txt
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MT-EPS-TOPIK-Windows-v1.1.2
+          name: MT-EPS-TOPIK-Windows-v${{ env.APP_VERSION }}
           path: |
-            release/MT-EPS-TOPIK-Windows-v1.1.2.exe
+            release/MT-EPS-TOPIK-Windows-v${{ env.APP_VERSION }}.exe
             release/windows-sha256.txt
             release/asar-files.txt
           if-no-files-found: error
