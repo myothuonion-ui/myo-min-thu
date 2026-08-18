@@ -23,6 +23,11 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         localServer = LocalAppServer(this, LOCAL_PORT).also { it.start(5000, false) }
+        val versionName = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0"
+        } catch (_: Exception) {
+            "0.0.0"
+        }
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.rgb(245, 247, 251))
@@ -34,7 +39,7 @@ class MainActivity : Activity() {
             settings.allowContentAccess = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            settings.userAgentString = "${settings.userAgentString} MT-EPS-TOPIK-Android/${BuildConfig.VERSION_NAME}"
+            settings.userAgentString = "${settings.userAgentString} MT-EPS-TOPIK-Android/$versionName"
             addJavascriptInterface(EpsAndroidNative(this@MainActivity, this), "EpsAndroidNative")
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
