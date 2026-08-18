@@ -16,7 +16,7 @@ export const DatabaseDraftSaver: React.FC = () => {
   const [status, setStatus] = useState<ContentBankStatus | null>(null);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [isOpen, setIsOpen] = useState(true);
+  const [isOpen, setIsOpen] = useState(false);
   const [authEmail, setAuthEmail] = useState(getCachedAdminEmail() || '');
   const [authPassword, setAuthPassword] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
@@ -58,10 +58,8 @@ export const DatabaseDraftSaver: React.FC = () => {
     };
   }, [refreshStatus]);
 
-  if (!content) return null;
-
   const handleSave = async () => {
-    if (!status?.authorized || saving) return;
+    if (!content || !status?.authorized || saving) return;
     setSaving(true);
     setMessage(null);
     try {
@@ -120,7 +118,7 @@ export const DatabaseDraftSaver: React.FC = () => {
   if (!isOpen) {
     return (
       <button onClick={() => setIsOpen(true)} className="fixed bottom-4 right-4 z-30 rounded-full bg-emerald-600 px-4 py-3 text-sm font-bold text-white shadow-xl active:scale-95">
-        DB Draft
+        {status?.authorized ? 'DB Draft' : 'DB Admin'}
       </button>
     );
   }
@@ -130,7 +128,7 @@ export const DatabaseDraftSaver: React.FC = () => {
       <div className="mb-3 flex items-start justify-between gap-3">
         <div>
           <div className="text-sm font-extrabold text-slate-900">EPS Content Bank</div>
-          <div className="text-xs text-slate-500">Latest: <span className="font-bold text-indigo-600">{content.type}</span></div>
+          <div className="text-xs text-slate-500">Latest: <span className="font-bold text-indigo-600">{content?.type || 'No draft yet'}</span></div>
           <div className="mt-1 text-[10px] font-bold uppercase tracking-wide text-emerald-600">Supabase Edge • Online</div>
         </div>
         <button onClick={() => setIsOpen(false)} className="rounded-lg bg-slate-100 px-2 py-1 text-xs font-bold text-slate-500">Hide</button>
@@ -172,12 +170,18 @@ export const DatabaseDraftSaver: React.FC = () => {
           <option value="">Chapter: Unassigned</option>
           {chapterNumbers.map((number) => <option key={number} value={number}>Chapter {number}</option>)}
         </select>
-        <button onClick={handleSave} disabled={!status?.authorized || saving} className={`rounded-xl px-4 py-3 text-sm font-extrabold text-white shadow-sm transition-all active:scale-95 ${status?.authorized && !saving ? 'bg-emerald-600 hover:bg-emerald-700' : 'cursor-not-allowed bg-slate-300'}`}>
+        <button onClick={handleSave} disabled={!content || !status?.authorized || saving} className={`rounded-xl px-4 py-3 text-sm font-extrabold text-white shadow-sm transition-all active:scale-95 ${content && status?.authorized && !saving ? 'bg-emerald-600 hover:bg-emerald-700' : 'cursor-not-allowed bg-slate-300'}`}>
           {saving ? 'Saving…' : 'Save Draft'}
         </button>
       </div>
 
-      {(content as any).source_mode === 'database' && (
+      {!content && status?.authorized && (
+        <div className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-[10px] font-semibold text-slate-600">
+          Admin is ready. Generate manually, import knowledge, or use DB Source.
+        </div>
+      )}
+
+      {content && (content as any).source_mode === 'database' && (
         <div className="mt-2 rounded-lg bg-cyan-50 px-3 py-2 text-[10px] font-bold text-cyan-800">
           Database Source • Chapter {(content as any).source_chapter} • {(content as any).source_knowledge_count || 0} knowledge atoms
         </div>
