@@ -3,6 +3,7 @@ import { SpeakerWaveIcon, XMarkIcon, PaperClipIcon } from '@heroicons/react/24/s
 import { generateListeningContent } from '../services/listeningService';
 import type { ListeningData } from '../types';
 import type { LogEntry } from '../services/geminiService';
+import { getProviderSettings } from '../services/appSettingsService';
 
 export const ListeningGeneratorPanel: React.FC = () => {
   const [open, setOpen] = useState(false);
@@ -32,9 +33,8 @@ export const ListeningGeneratorPanel: React.FC = () => {
     setLogs([]);
 
     try {
-      const geminiKey = (localStorage.getItem('user_gemini_api_key') || '').trim();
-      const glmKey = (localStorage.getItem('user_glm_api_key') || '').trim();
-      if (!geminiKey) throw new Error('Save your Gemini API key in Settings first.');
+      const settings = getProviderSettings();
+      if (!settings.geminiApiKey) throw new Error('Save your Gemini API key in Settings first.');
 
       let imageData: { mimeType: string; base64: string } | null = null;
       if (file) {
@@ -47,7 +47,7 @@ export const ListeningGeneratorPanel: React.FC = () => {
         imageData = { mimeType: file.type || 'image/png', base64: dataUrl.split(',')[1] || '' };
       }
 
-      const result = await generateListeningContent(source, imageData, geminiKey, glmKey, (entry) => {
+      const result = await generateListeningContent(source, imageData, settings.geminiApiKey, settings.glmApiKey, (entry) => {
         setLogs((previous) => {
           const index = previous.findIndex((item) => item.step === entry.step);
           if (index < 0) return [...previous, entry];
@@ -68,8 +68,8 @@ export const ListeningGeneratorPanel: React.FC = () => {
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-950/45 p-4 backdrop-blur-md">
-      <div className="mx-auto my-4 max-w-3xl overflow-hidden rounded-[28px] border border-white/80 bg-white/90 p-5 shadow-[0_30px_100px_rgba(15,23,42,0.22)] backdrop-blur-2xl">
+    <div className="studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center overflow-hidden bg-slate-950/45 p-2 backdrop-blur-md sm:p-5" role="dialog" aria-modal="true" aria-label="Listening Generator" onMouseDown={(event) => { if (event.target === event.currentTarget && !loading) setOpen(false); }}>
+      <div className="studio-modal-panel max-h-[calc(100dvh-1rem)] w-full max-w-3xl overflow-y-auto rounded-[28px] border border-white/80 bg-white/95 p-4 shadow-[0_30px_100px_rgba(15,23,42,0.22)] backdrop-blur-2xl sm:max-h-[calc(100dvh-2.5rem)] sm:p-5">
         <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 pb-4">
           <div>
             <div className="flex items-center gap-2 text-xl font-black text-slate-950"><SpeakerWaveIcon className="h-6 w-6 text-violet-600" /> EPS-TOPIK Listening Studio</div>
@@ -149,7 +149,7 @@ export const ListeningGeneratorPanel: React.FC = () => {
             </button>
             {showTranscript && <pre className="mt-2 whitespace-pre-wrap rounded-2xl bg-slate-950 p-3 text-xs text-slate-100">{data.transcript_kr}</pre>}
 
-            <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-content-bank'))} className="mt-4 w-full rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-extrabold text-emerald-700">Open Content Bank & Save Draft</button>
+            <button type="button" onClick={() => { setOpen(false); window.setTimeout(() => window.dispatchEvent(new CustomEvent('topik:open-content-bank')), 0); }} className="mt-4 w-full rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-extrabold text-emerald-700">Open Content Bank & Save Draft</button>
           </div>
         )}
       </div>

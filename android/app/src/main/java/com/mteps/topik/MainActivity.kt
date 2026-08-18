@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebResourceRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -13,10 +15,12 @@ import android.webkit.WebViewClient
 class MainActivity : Activity() {
     private lateinit var webView: WebView
     private var localServer: LocalAppServer? = null
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
 
     companion object {
         private const val LOCAL_PORT = 38111
         private const val LOCAL_ORIGIN = "http://127.0.0.1:$LOCAL_PORT"
+        private const val FILE_CHOOSER_REQUEST = 38112
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,8 +43,35 @@ class MainActivity : Activity() {
             settings.allowContentAccess = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = false
+            settings.builtInZoomControls = false
+            settings.displayZoomControls = false
+            settings.setSupportMultipleWindows(false)
             settings.userAgentString = "${settings.userAgentString} MT-EPS-TOPIK-Android/$versionName"
             addJavascriptInterface(EpsAndroidNative(this@MainActivity, this), "EpsAndroidNative")
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?,
+                ): Boolean {
+                    fileChooserCallback?.onReceiveValue(null)
+                    fileChooserCallback = filePathCallback
+                    return try {
+                        val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "image/*"
+                        }
+                        startActivityForResult(intent, FILE_CHOOSER_REQUEST)
+                        true
+                    } catch (_: Exception) {
+                        fileChooserCallback?.onReceiveValue(null)
+                        fileChooserCallback = null
+                        false
+                    }
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val url = request?.url?.toString().orEmpty()
@@ -63,8 +94,21 @@ class MainActivity : Activity() {
         if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else super.onBackPressed()
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == FILE_CHOOSER_REQUEST) {
+            val result = WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+            fileChooserCallback?.onReceiveValue(result)
+            fileChooserCallback = null
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onDestroy() {
         if (::webView.isInitialized) {
+            fileChooserCallback?.onReceiveValue(null)
+            fileChooserCallback = null
             webView.removeJavascriptInterface("EpsAndroidNative")
             webView.destroy()
         }

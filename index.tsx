@@ -9,6 +9,7 @@ import { KnowledgeImportPanel } from './components/KnowledgeImportPanel';
 import { DesktopUpdatePanel } from './components/DesktopUpdatePanel';
 import { PremiumWorkspaceShell } from './components/PremiumWorkspaceShell';
 import { installAndroidUpdaterBridge } from './services/androidNativeUpdater';
+import './index.css';
 import './premium-shell.css';
 
 installAndroidUpdaterBridge();

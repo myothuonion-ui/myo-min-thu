@@ -3,6 +3,7 @@ import {
   CONTENT_BANK_SUPABASE_URL,
   getContentAdminAccessToken,
 } from './supabaseAdminAuthService';
+import type { FlashcardContent } from '../types';
 
 export type DatabaseGenerationSkill = 'vocab' | 'grammar' | 'blank' | 'reading' | 'listening';
 
@@ -23,6 +24,29 @@ export interface ChapterContextResult {
   generationContext: string;
   ready: boolean;
   warning?: string | null;
+}
+
+export interface DatabaseQuestionItem {
+  id: string;
+  contentId: string;
+  chapterNumber: number;
+  skill: string;
+  questionFamily?: string | null;
+  title?: string | null;
+  questionText: string;
+  verificationStatus?: string | null;
+  status?: string | null;
+  createdAt?: string | null;
+  content: FlashcardContent;
+}
+
+export interface DatabaseQuestionResult {
+  ok: true;
+  authorized: true;
+  chapter: ChapterContextResult['chapter'];
+  skill: DatabaseGenerationSkill;
+  questions: DatabaseQuestionItem[];
+  count: number;
 }
 
 export const CHAPTER_CONTEXT_FUNCTION_URL = `${CONTENT_BANK_SUPABASE_URL}/functions/v1/chapter-context`;
@@ -46,4 +70,24 @@ export async function getChapterGenerationContext(
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data?.error || `Chapter context failed (${response.status})`);
   return data as ChapterContextResult;
+}
+
+export async function getDatabaseQuestions(
+  chapter: number,
+  skill: DatabaseGenerationSkill,
+): Promise<DatabaseQuestionResult> {
+  const accessToken = await getContentAdminAccessToken();
+  if (!accessToken) throw new Error('Admin login required before browsing Official Data.');
+
+  const url = `${CHAPTER_CONTEXT_FUNCTION_URL}?view=questions&chapter=${encodeURIComponent(chapter)}&skill=${encodeURIComponent(skill)}`;
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      apikey: CONTENT_BANK_PUBLISHABLE_KEY,
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data?.error || `Official Data browse failed (${response.status})`);
+  return data as DatabaseQuestionResult;
 }

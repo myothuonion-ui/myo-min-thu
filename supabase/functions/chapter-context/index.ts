@@ -88,6 +88,71 @@ Deno.serve(async (req: Request) => {
     const chapterRow = Array.isArray(chapterRows) ? chapterRows[0] : null;
     if (!chapterRow) return json({ error: 'Chapter not found.' }, 404);
 
+    if (url.searchParams.get('view') === 'questions') {
+      const databaseSkill = skill === 'vocab' ? 'vocabulary' : skill;
+      const questionRows = await adminRest(
+        `questions?select=id,content_id,chapter_number,skill,question_family,title,passage,question_text,verification_status,status,content_payload,created_at&chapter_number=eq.${chapter}&skill=eq.${encodeURIComponent(databaseSkill)}&order=created_at.desc&limit=100`
+      );
+      const rows = Array.isArray(questionRows) ? questionRows : [];
+      const ids = rows.map((row: any) => normalizeText(row.id)).filter(Boolean);
+      const idFilter = ids.length > 0 ? `in.(${ids.map(encodeURIComponent).join(',')})` : '';
+      const optionRows = idFilter
+        ? await adminRest(`question_options?select=question_id,position,option_text,option_image_url&question_id=${idFilter}&order=position.asc`)
+        : [];
+      const solutionRows = idFilter
+        ? await adminRest(`question_solutions?select=question_id,correct_option_position,correct_answer,explanation_mm,transcript_kr,vocabulary&question_id=${idFilter}`)
+        : [];
+
+      const optionsByQuestion = (Array.isArray(optionRows) ? optionRows : []).reduce((acc: Record<string, any[]>, option: any) => {
+        const id = normalizeText(option.question_id);
+        if (!acc[id]) acc[id] = [];
+        acc[id].push({ id: Number(option.position), text: normalizeText(option.option_text), image_url: option.option_image_url || null });
+        return acc;
+      }, {});
+      const solutionByQuestion = (Array.isArray(solutionRows) ? solutionRows : []).reduce((acc: Record<string, any>, solution: any) => {
+        acc[normalizeText(solution.question_id)] = solution;
+        return acc;
+      }, {});
+
+      const questions = rows.map((row: any) => {
+        const id = normalizeText(row.id);
+        const options = optionsByQuestion[id] || [];
+        const solution = solutionByQuestion[id] || {};
+        const storedPayload = row.content_payload && typeof row.content_payload === 'object' ? row.content_payload : null;
+        const fallbackType = ['blank', 'reading', 'listening'].includes(skill) ? skill : 'reading';
+        const fallbackPayload: Record<string, any> = {
+          type: fallbackType,
+          title: normalizeText(row.title) || `Chapter ${chapter} ${skill}`,
+          passage: normalizeText(row.passage) || undefined,
+          question_text: normalizeText(row.question_text),
+          options,
+          correct_answer: normalizeText(solution.correct_answer) || (solution.correct_option_position ? String(solution.correct_option_position) : ''),
+          explanation_mm: normalizeText(solution.explanation_mm),
+        };
+        if (fallbackType === 'listening') {
+          fallbackPayload.listening_type = row.question_family || 'dialogue';
+          fallbackPayload.speaker_mode = 'double';
+          fallbackPayload.transcript_kr = normalizeText(solution.transcript_kr);
+          fallbackPayload.vocabulary = Array.isArray(solution.vocabulary) ? solution.vocabulary : [];
+        }
+        return {
+          id,
+          contentId: normalizeText(row.content_id),
+          chapterNumber: Number(row.chapter_number),
+          skill: normalizeText(row.skill),
+          questionFamily: row.question_family || null,
+          title: row.title || null,
+          questionText: normalizeText(row.question_text),
+          verificationStatus: row.verification_status || null,
+          status: row.status || null,
+          createdAt: row.created_at || null,
+          content: storedPayload?.type ? storedPayload : fallbackPayload,
+        };
+      });
+
+      return json({ ok: true, authorized: true, chapter: chapterRow, skill, questions, count: questions.length });
+    }
+
     // Only verified/active knowledge is trusted for automatic generation.
     const items = await adminRest(
       `chapter_knowledge_items?select=id,knowledge_type,canonical_key,label_ko,label_mm,content_ko,content_mm,examples,attributes,tags,difficulty,priority,verification_status,status&chapter_number=eq.${chapter}&status=in.(verified,active)&order=priority.asc,knowledge_type.asc&limit=250`

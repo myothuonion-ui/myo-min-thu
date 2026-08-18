@@ -14,12 +14,14 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-          cache-dependency-path: package.json
+          cache-dependency-path: package-lock.json
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Verify Electron scripts
         run: |
           node --check desktop/main.cjs
           node --check desktop/preload.cjs
-      - name: Build app
-        run: npm run build
+      - name: Verify web app, types, and runtime contracts
+        run: npm run verify
+      - name: Verify Supabase Edge Function bundle
+        run: npx esbuild supabase/functions/chapter-context/index.ts --bundle --platform=neutral --external:jsr:* --outfile=/tmp/chapter-context.js

@@ -11,6 +11,10 @@ node_modules
 dist
 dist-ssr
 *.local
+artifacts/
+release/
+android/.gradle/
+android/app/build/
 
 # Environment secrets
 .env
