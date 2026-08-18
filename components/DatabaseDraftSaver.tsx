@@ -1,6 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { FlashcardContent } from '../types';
 import { getContentBankStatus, saveGeneratedDraft, ContentBankStatus } from '../services/contentBankService';
+import {
+  getCachedAdminEmail,
+  signInContentAdmin,
+  signOutContentAdmin,
+  signUpContentAdmin,
+} from '../services/supabaseAdminAuthService';
 
 const chapterNumbers = Array.from({ length: 60 }, (_, index) => index + 1);
 
@@ -11,11 +17,30 @@ export const DatabaseDraftSaver: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [isOpen, setIsOpen] = useState(true);
+  const [authEmail, setAuthEmail] = useState(getCachedAdminEmail() || '');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      const next = await getContentBankStatus();
+      setStatus(next);
+      if (next.email) setAuthEmail(next.email);
+    } catch (error: any) {
+      setStatus({
+        configured: false,
+        supabaseUrlConfigured: true,
+        serviceRoleConfigured: false,
+        mode: 'edge_function',
+        authenticated: false,
+        authorized: false,
+      });
+      setMessage(error?.message || 'Content Bank is unavailable.');
+    }
+  }, []);
 
   useEffect(() => {
-    getContentBankStatus()
-      .then(setStatus)
-      .catch(() => setStatus({ configured: false, supabaseUrlConfigured: false, serviceRoleConfigured: false }));
+    refreshStatus();
 
     const handleGenerated = (event: Event) => {
       const customEvent = event as CustomEvent<FlashcardContent>;
@@ -27,12 +52,12 @@ export const DatabaseDraftSaver: React.FC = () => {
 
     window.addEventListener('topik:generated-content', handleGenerated as EventListener);
     return () => window.removeEventListener('topik:generated-content', handleGenerated as EventListener);
-  }, []);
+  }, [refreshStatus]);
 
   if (!content) return null;
 
   const handleSave = async () => {
-    if (!status?.configured || saving) return;
+    if (!status?.authorized || saving) return;
     setSaving(true);
     setMessage(null);
     try {
@@ -40,9 +65,52 @@ export const DatabaseDraftSaver: React.FC = () => {
       setMessage(`Saved: ${result.contentId}`);
     } catch (error: any) {
       setMessage(error?.message || 'Save failed');
+      await refreshStatus();
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSignIn = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    setMessage(null);
+    try {
+      await signInContentAdmin(authEmail, authPassword);
+      setAuthPassword('');
+      await refreshStatus();
+      setMessage('Admin signed in.');
+    } catch (error: any) {
+      setMessage(error?.message || 'Admin sign in failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignUp = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    setMessage(null);
+    try {
+      const result = await signUpContentAdmin(authEmail, authPassword);
+      setAuthPassword('');
+      if (result.needsEmailConfirmation) {
+        setMessage('Account created. Confirm the email, then Sign In.');
+      } else {
+        await refreshStatus();
+        setMessage('Account created and signed in.');
+      }
+    } catch (error: any) {
+      setMessage(error?.message || 'Admin account creation failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    signOutContentAdmin();
+    setStatus((current) => current ? { ...current, authenticated: false, authorized: false, email: undefined } : current);
+    setMessage('Admin signed out.');
   };
 
   if (!isOpen) {
@@ -64,6 +132,7 @@ export const DatabaseDraftSaver: React.FC = () => {
           <div className="text-xs text-slate-500">
             Latest: <span className="font-bold text-indigo-600">{content.type}</span>
           </div>
+          <div className="mt-1 text-[10px] font-bold uppercase tracking-wide text-emerald-600">Supabase Edge • Online</div>
         </div>
         <button
           onClick={() => setIsOpen(false)}
@@ -72,6 +141,82 @@ export const DatabaseDraftSaver: React.FC = () => {
           Hide
         </button>
       </div>
+
+      {!status?.authorized && (
+        <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+          <div className="mb-2 text-xs font-extrabold text-slate-800">Admin Login</div>
+
+          {!status?.authenticated ? (
+            <>
+              <input
+                type="email"
+                value={authEmail}
+                onChange={(event) => setAuthEmail(event.target.value)}
+                placeholder="Admin email"
+                autoComplete="username"
+                className="mb-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-emerald-500"
+              />
+              <input
+                type="password"
+                value={authPassword}
+                onChange={(event) => setAuthPassword(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') handleSignIn();
+                }}
+                placeholder="Password"
+                autoComplete="current-password"
+                className="mb-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-emerald-500"
+              />
+              <div className="flex gap-2">
+                <button
+                  onClick={handleSignIn}
+                  disabled={authBusy}
+                  className="flex-1 rounded-lg bg-slate-900 px-3 py-2 text-xs font-extrabold text-white disabled:opacity-50"
+                >
+                  {authBusy ? 'Please wait…' : 'Sign In'}
+                </button>
+                <button
+                  onClick={handleSignUp}
+                  disabled={authBusy}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-extrabold text-slate-700 disabled:opacity-50"
+                >
+                  First-time Sign Up
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 text-[11px] font-semibold text-slate-600">
+                Signed in as <span className="break-all font-extrabold text-slate-900">{status.email || authEmail}</span>
+              </div>
+              <button
+                onClick={handleSignOut}
+                className="shrink-0 rounded-lg bg-slate-200 px-2 py-1 text-[10px] font-extrabold text-slate-700"
+              >
+                Sign Out
+              </button>
+            </div>
+          )}
+
+          <div className="mt-2 rounded-lg bg-amber-50 px-2 py-2 text-[10px] font-semibold leading-relaxed text-amber-700">
+            First setup only: the same lowercase email must exist in Supabase → Table Editor → content_admins.
+          </div>
+        </div>
+      )}
+
+      {status?.authorized && (
+        <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-emerald-50 px-3 py-2">
+          <div className="min-w-0 text-[10px] font-bold text-emerald-700">
+            Admin verified{status.email ? ` • ${status.email}` : ''}
+          </div>
+          <button
+            onClick={handleSignOut}
+            className="shrink-0 text-[10px] font-extrabold text-emerald-700 underline"
+          >
+            Sign Out
+          </button>
+        </div>
+      )}
 
       <div className="flex gap-2">
         <select
@@ -87,9 +232,9 @@ export const DatabaseDraftSaver: React.FC = () => {
 
         <button
           onClick={handleSave}
-          disabled={!status?.configured || saving}
+          disabled={!status?.authorized || saving}
           className={`rounded-xl px-4 py-3 text-sm font-extrabold text-white shadow-sm transition-all active:scale-95 ${
-            status?.configured && !saving
+            status?.authorized && !saving
               ? 'bg-emerald-600 hover:bg-emerald-700'
               : 'cursor-not-allowed bg-slate-300'
           }`}
@@ -98,14 +243,12 @@ export const DatabaseDraftSaver: React.FC = () => {
         </button>
       </div>
 
-      {!status?.configured && (
-        <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-700">
-          Server DB secret is not configured yet.
-        </div>
-      )}
-
       {message && (
-        <div className={`mt-2 break-words rounded-lg px-3 py-2 text-[11px] font-semibold ${message.startsWith('Saved:') ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+        <div className={`mt-2 break-words rounded-lg px-3 py-2 text-[11px] font-semibold ${
+          message.startsWith('Saved:') || message.includes('signed in') || message.includes('created')
+            ? 'bg-emerald-50 text-emerald-700'
+            : 'bg-rose-50 text-rose-700'
+        }`}>
           {message}
         </div>
       )}
