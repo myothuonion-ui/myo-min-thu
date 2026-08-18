@@ -4,6 +4,7 @@ import App from './App';
 import { DatabaseDraftSaver } from './components/DatabaseDraftSaver';
 import { ListeningGeneratorPanel } from './components/ListeningGeneratorPanel';
 import { DatabaseSourcePanel } from './components/DatabaseSourcePanel';
+import { KnowledgeImportPanel } from './components/KnowledgeImportPanel';
 import { DesktopUpdatePanel } from './components/DesktopUpdatePanel';
 
 const rootElement = document.getElementById('root');
@@ -17,6 +18,7 @@ root.render(
     <App />
     <DesktopUpdatePanel />
     <DatabaseSourcePanel />
+    <KnowledgeImportPanel />
     <ListeningGeneratorPanel />
     <DatabaseDraftSaver />
   </React.StrictMode>
