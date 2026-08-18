@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { CheckCircleIcon, CircleStackIcon, XMarkIcon } from '@heroicons/react/24/solid';
 import { FlashcardContent } from '../types';
 import { getContentBankStatus, saveGeneratedDraft, ContentBankStatus } from '../services/contentBankService';
 
@@ -31,7 +32,6 @@ export const DatabaseDraftSaver: React.FC = () => {
       const suggested = Number((customEvent.detail as any).source_chapter || 0);
       if (suggested >= 1 && suggested <= 60) setChapter(String(suggested));
       setMessage(null);
-      setIsOpen(true);
     };
 
     const handleSuggestedChapter = (event: Event) => {
@@ -39,17 +39,18 @@ export const DatabaseDraftSaver: React.FC = () => {
       if (suggested >= 1 && suggested <= 60) setChapter(String(suggested));
     };
 
-    const handleAuthChanged = () => {
-      refreshStatus();
-    };
+    const handleAuthChanged = () => refreshStatus();
+    const handleOpen = () => setIsOpen(true);
 
     window.addEventListener('topik:generated-content', handleGenerated as EventListener);
     window.addEventListener('topik:suggest-chapter', handleSuggestedChapter as EventListener);
     window.addEventListener('topik:admin-auth-changed', handleAuthChanged);
+    window.addEventListener('topik:open-content-bank', handleOpen);
     return () => {
       window.removeEventListener('topik:generated-content', handleGenerated as EventListener);
       window.removeEventListener('topik:suggest-chapter', handleSuggestedChapter as EventListener);
       window.removeEventListener('topik:admin-auth-changed', handleAuthChanged);
+      window.removeEventListener('topik:open-content-bank', handleOpen);
     };
   }, [refreshStatus]);
 
@@ -72,77 +73,91 @@ export const DatabaseDraftSaver: React.FC = () => {
     }
   };
 
-  if (!isOpen) {
-    return (
-      <button
-        onClick={() => setIsOpen(true)}
-        className="fixed bottom-4 right-4 z-30 rounded-full bg-emerald-600 px-4 py-3 text-sm font-bold text-white shadow-xl active:scale-95"
-      >
-        DB Draft
-      </button>
-    );
-  }
+  if (!isOpen) return null;
+
+  const isDatabaseSource = Boolean(content && (content as any).source_mode === 'database');
 
   return (
-    <div className="fixed bottom-4 left-4 right-4 z-30 mx-auto max-w-sm rounded-2xl border border-emerald-200 bg-white/95 p-4 shadow-2xl backdrop-blur-md">
-      <div className="mb-3 flex items-start justify-between gap-3">
-        <div>
-          <div className="text-sm font-extrabold text-slate-900">EPS Content Bank</div>
-          <div className="text-xs text-slate-500">Latest: <span className="font-bold text-indigo-600">{content?.type || 'No draft yet'}</span></div>
-          <div className="mt-1 text-[10px] font-bold uppercase tracking-wide text-emerald-600">Supabase Edge • Online</div>
-        </div>
-        <button onClick={() => setIsOpen(false)} className="rounded-lg bg-slate-100 px-2 py-1 text-xs font-bold text-slate-500">Hide</button>
-      </div>
-
-      {status?.authorized ? (
-        <div className="mb-3 flex items-center justify-between gap-2 rounded-xl bg-emerald-50 px-3 py-2">
-          <div className="min-w-0 text-[11px] font-extrabold text-emerald-700">
-            Admin connected{status.email ? ` • ${status.email}` : ''}
+    <div className="fixed inset-0 z-[85] flex justify-end bg-slate-950/35 backdrop-blur-sm" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsOpen(false); }}>
+      <section className="h-full w-full max-w-md overflow-y-auto border-l border-white/80 bg-white/92 shadow-[-30px_0_90px_rgba(15,23,42,0.18)] backdrop-blur-2xl">
+        <div className="sticky top-0 z-10 border-b border-slate-200/80 bg-white/85 px-5 py-4 backdrop-blur-xl">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500 to-cyan-600 text-white shadow-lg shadow-emerald-500/15">
+                <CircleStackIcon className="h-6 w-6" />
+              </div>
+              <div>
+                <div className="text-lg font-black text-slate-950">Content Bank</div>
+                <div className="text-xs font-semibold text-slate-500">Review metadata and save generated drafts</div>
+              </div>
+            </div>
+            <button onClick={() => setIsOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600 transition hover:bg-slate-200"><XMarkIcon className="h-5 w-5" /></button>
           </div>
-          <button onClick={openAccountSettings} className="shrink-0 text-[10px] font-extrabold text-emerald-700 underline">Account</button>
         </div>
-      ) : (
-        <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
-          <div className="text-xs font-extrabold text-amber-800">Admin sign-in required to save drafts.</div>
-          <button onClick={openAccountSettings} className="mt-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-extrabold text-white">Open ⚙ Settings</button>
-        </div>
-      )}
 
-      <div className="flex gap-2">
-        <select
-          value={chapter}
-          onChange={(event) => setChapter(event.target.value)}
-          className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm font-bold text-slate-700 outline-none focus:border-emerald-500"
-        >
-          <option value="">Chapter: Unassigned</option>
-          {chapterNumbers.map((number) => <option key={number} value={number}>Chapter {number}</option>)}
-        </select>
-        <button
-          onClick={handleSave}
-          disabled={!content || !status?.authorized || saving}
-          className={`rounded-xl px-4 py-3 text-sm font-extrabold text-white shadow-sm transition-all active:scale-95 ${content && status?.authorized && !saving ? 'bg-emerald-600 hover:bg-emerald-700' : 'cursor-not-allowed bg-slate-300'}`}
-        >
-          {saving ? 'Saving…' : 'Save Draft'}
-        </button>
-      </div>
+        <div className="space-y-4 p-5">
+          <div className={`rounded-2xl border p-4 ${status?.authorized ? 'border-emerald-100 bg-emerald-50/80' : 'border-amber-100 bg-amber-50/80'}`}>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className={`flex items-center gap-2 text-sm font-black ${status?.authorized ? 'text-emerald-800' : 'text-amber-800'}`}>
+                  {status?.authorized && <CheckCircleIcon className="h-5 w-5" />}
+                  {status?.authorized ? 'Admin connected' : 'Admin sign-in required'}
+                </div>
+                <div className="mt-1 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Supabase Edge • {status?.configured ? 'Online' : 'Unavailable'}</div>
+                {status?.email && <div className="mt-1 break-all text-[11px] font-semibold text-slate-500">{status.email}</div>}
+              </div>
+              <button onClick={openAccountSettings} className="rounded-xl bg-white px-3 py-2 text-[10px] font-extrabold text-slate-700 shadow-sm">Account</button>
+            </div>
+          </div>
 
-      {!content && status?.authorized && (
-        <div className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-[10px] font-semibold text-slate-600">
-          Ready. Generate manually, import knowledge, or use DB Source.
-        </div>
-      )}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="text-[10px] font-black uppercase tracking-[0.18em] text-slate-400">Latest generated content</div>
+            <div className="mt-2 flex items-center justify-between gap-3">
+              <div className="text-base font-black capitalize text-slate-950">{content?.type || 'No draft yet'}</div>
+              {content && <span className="rounded-full bg-indigo-50 px-3 py-1 text-[10px] font-black text-indigo-600">Ready to review</span>}
+            </div>
+            {!content && <div className="mt-2 text-xs font-semibold leading-relaxed text-slate-500">Generate manually, use DB Source, or create a Listening item. The latest result will appear here.</div>}
+          </div>
 
-      {content && (content as any).source_mode === 'database' && (
-        <div className="mt-2 rounded-lg bg-cyan-50 px-3 py-2 text-[10px] font-bold text-cyan-800">
-          Database Source • Chapter {(content as any).source_chapter} • {(content as any).source_knowledge_count || 0} knowledge atoms
-        </div>
-      )}
+          {isDatabaseSource && (
+            <div className="rounded-2xl border border-cyan-100 bg-cyan-50/80 p-4">
+              <div className="text-[10px] font-black uppercase tracking-[0.18em] text-cyan-600">Database Source</div>
+              <div className="mt-1 text-sm font-extrabold text-cyan-950">Chapter {(content as any).source_chapter}</div>
+              <div className="mt-1 text-xs font-semibold text-cyan-800">{(content as any).source_knowledge_count || 0} trusted knowledge atoms used</div>
+            </div>
+          )}
 
-      {message && (
-        <div className={`mt-2 break-words rounded-lg px-3 py-2 text-[11px] font-semibold ${message.startsWith('Saved:') ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
-          {message}
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+            <label className="mb-2 block text-xs font-extrabold text-slate-600">Assign chapter</label>
+            <select
+              value={chapter}
+              onChange={(event) => setChapter(event.target.value)}
+              className="w-full rounded-2xl border border-slate-200 bg-white px-3 py-3 text-sm font-bold text-slate-700 outline-none focus:border-emerald-500"
+            >
+              <option value="">Unassigned</option>
+              {chapterNumbers.map((number) => <option key={number} value={number}>Chapter {number}</option>)}
+            </select>
+          </div>
+
+          {!status?.authorized && (
+            <button onClick={openAccountSettings} className="w-full rounded-2xl bg-slate-950 px-4 py-3 text-sm font-extrabold text-white shadow-lg">Open Settings & Sign In</button>
+          )}
+
+          <button
+            onClick={handleSave}
+            disabled={!content || !status?.authorized || saving}
+            className={`w-full rounded-2xl px-4 py-4 text-sm font-extrabold text-white shadow-lg transition active:scale-[0.99] ${content && status?.authorized && !saving ? 'bg-gradient-to-r from-emerald-600 to-cyan-600 shadow-emerald-600/10 hover:-translate-y-0.5' : 'cursor-not-allowed bg-slate-300 shadow-none'}`}
+          >
+            {saving ? 'Saving…' : 'Save Draft'}
+          </button>
+
+          {message && (
+            <div className={`break-words rounded-2xl px-4 py-3 text-sm font-bold ${message.startsWith('Saved:') ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+              {message}
+            </div>
+          )}
         </div>
-      )}
+      </section>
     </div>
   );
 };
