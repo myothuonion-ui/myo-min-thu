@@ -3,6 +3,7 @@ import { CircleStackIcon, XMarkIcon } from '@heroicons/react/24/solid';
 import { generateFlashcardContent, type LogEntry } from '../services/geminiService';
 import { generateListeningContent } from '../services/listeningService';
 import { getChapterGenerationContext, type DatabaseGenerationSkill } from '../services/chapterKnowledgeService';
+import { FlashcardCanvas } from './FlashcardCanvas';
 import type { FlashcardContent } from '../types';
 
 const chapters = Array.from({ length: 60 }, (_, index) => index + 1);
@@ -23,6 +24,7 @@ export const DatabaseSourcePanel: React.FC = () => {
   const [chapterTitle, setChapterTitle] = useState('');
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [message, setMessage] = useState<string | null>(null);
+  const [generated, setGenerated] = useState<FlashcardContent | null>(null);
 
   const addLog = (entry: LogEntry) => {
     setLogs((previous) => {
@@ -40,6 +42,7 @@ export const DatabaseSourcePanel: React.FC = () => {
     setMessage(null);
     setLogs([]);
     setKnowledgeCount(null);
+    setGenerated(null);
 
     try {
       const geminiKey = (localStorage.getItem('user_gemini_api_key') || '').trim();
@@ -77,9 +80,10 @@ export const DatabaseSourcePanel: React.FC = () => {
       (result as any).source_knowledge_count = context.knowledgeCount;
       (result as any).source_chapter_title = context.chapter.title_ko;
 
+      setGenerated(result);
       window.dispatchEvent(new CustomEvent('topik:suggest-chapter', { detail: chapter }));
       window.dispatchEvent(new CustomEvent('topik:generated-content', { detail: result }));
-      setMessage(`Generated from Chapter ${chapter} knowledge. Open DB Draft to review and save.`);
+      setMessage(`Generated from Chapter ${chapter} knowledge. Preview the card below, then use DB Draft to save it.`);
     } catch (error: any) {
       setMessage(error?.message || 'Database Source generation failed.');
     } finally {
@@ -101,11 +105,11 @@ export const DatabaseSourcePanel: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 p-4 backdrop-blur-sm">
-      <div className="mx-auto my-8 max-w-lg rounded-3xl bg-white p-5 shadow-2xl">
+      <div className={`mx-auto my-8 rounded-3xl bg-white p-5 shadow-2xl ${generated ? 'max-w-5xl' : 'max-w-lg'}`}>
         <div className="flex items-center justify-between border-b border-slate-200 pb-4">
           <div>
             <div className="text-xl font-black text-slate-900">Database Source Generator</div>
-            <div className="text-xs font-semibold text-slate-500">Chapter 1–60 verified knowledge → AI generation</div>
+            <div className="text-xs font-semibold text-slate-500">Chapter 1–60 verified knowledge → AI generation → card preview</div>
           </div>
           <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600">
             <XMarkIcon className="h-5 w-5" />
@@ -128,7 +132,7 @@ export const DatabaseSourcePanel: React.FC = () => {
         </div>
 
         <div className="mt-4 rounded-xl bg-cyan-50 p-3 text-xs font-semibold leading-relaxed text-cyan-900">
-          Only <b>verified / active</b> Chapter Knowledge is used. If a chapter has no trusted knowledge yet, generation is blocked instead of inventing textbook facts.
+          Only <b>source-extracted / verified, active</b> Chapter Knowledge is used. If a chapter has no trusted knowledge, generation is blocked instead of inventing textbook facts.
         </div>
 
         {(knowledgeCount !== null || chapterTitle) && (
@@ -160,6 +164,23 @@ export const DatabaseSourcePanel: React.FC = () => {
         {message && (
           <div className={`mt-4 rounded-xl p-3 text-sm font-bold ${message.startsWith('Generated') ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
             {message}
+          </div>
+        )}
+
+        {generated && (
+          <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-100 p-4">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-black text-slate-900">Generated card preview</div>
+                <div className="text-xs font-semibold text-slate-500">This is the actual card produced from the selected database chapter.</div>
+              </div>
+              <button type="button" onClick={() => setGenerated(null)} className="rounded-lg bg-white px-3 py-2 text-xs font-extrabold text-slate-600 shadow-sm">Hide preview</button>
+            </div>
+            <div className="mx-auto h-[650px] max-w-[590px] overflow-hidden rounded-xl bg-white shadow-inner">
+              <div style={{ transform: 'scale(0.34)', transformOrigin: 'top left', width: 1640 }}>
+                <FlashcardCanvas data={generated} />
+              </div>
+            </div>
           </div>
         )}
       </div>
