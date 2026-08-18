@@ -29,9 +29,9 @@ android {
         if (hasReleaseSigning) {
             create("release") {
                 storeFile = file(releaseStorePath!!)
-                storePassword = releaseStorePassword
-                keyAlias = releaseKeyAlias
-                keyPassword = releaseKeyPassword
+                storePassword = releaseStorePassword!!
+                keyAlias = releaseKeyAlias!!
+                keyPassword = releaseKeyPassword!!
             }
         }
     }
