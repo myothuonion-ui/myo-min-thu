@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CircleStackIcon, XMarkIcon } from '@heroicons/react/24/solid';
 import { generateFlashcardContent, type LogEntry } from '../services/geminiService';
 import { generateListeningContent } from '../services/listeningService';
@@ -25,6 +25,12 @@ export const DatabaseSourcePanel: React.FC = () => {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [generated, setGenerated] = useState<FlashcardContent | null>(null);
+
+  useEffect(() => {
+    const handleOpen = () => setOpen(true);
+    window.addEventListener('topik:open-db-source', handleOpen);
+    return () => window.removeEventListener('topik:open-db-source', handleOpen);
+  }, []);
 
   const addLog = (entry: LogEntry) => {
     setLogs((previous) => {
@@ -83,7 +89,7 @@ export const DatabaseSourcePanel: React.FC = () => {
       setGenerated(result);
       window.dispatchEvent(new CustomEvent('topik:suggest-chapter', { detail: chapter }));
       window.dispatchEvent(new CustomEvent('topik:generated-content', { detail: result }));
-      setMessage(`Generated from Chapter ${chapter} knowledge. Preview the card below, then use DB Draft to save it.`);
+      setMessage(`Generated from Chapter ${chapter} knowledge. Preview the card below, then open Content Bank to save it.`);
     } catch (error: any) {
       setMessage(error?.message || 'Database Source generation failed.');
     } finally {
@@ -91,27 +97,17 @@ export const DatabaseSourcePanel: React.FC = () => {
     }
   };
 
-  if (!open) {
-    return (
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="fixed right-4 top-20 z-40 flex items-center gap-2 rounded-full bg-cyan-700 px-4 py-3 text-sm font-extrabold text-white shadow-xl active:scale-95"
-      >
-        <CircleStackIcon className="h-5 w-5" /> DB Source
-      </button>
-    );
-  }
+  if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 p-4 backdrop-blur-sm">
-      <div className={`mx-auto my-8 rounded-3xl bg-white p-5 shadow-2xl ${generated ? 'max-w-5xl' : 'max-w-lg'}`}>
-        <div className="flex items-center justify-between border-b border-slate-200 pb-4">
+    <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-950/45 p-4 backdrop-blur-md">
+      <div className={`mx-auto my-8 overflow-hidden rounded-[28px] border border-white/80 bg-white/90 p-5 shadow-[0_30px_100px_rgba(15,23,42,0.22)] backdrop-blur-2xl ${generated ? 'max-w-5xl' : 'max-w-lg'}`}>
+        <div className="flex items-center justify-between border-b border-slate-200/80 pb-4">
           <div>
-            <div className="text-xl font-black text-slate-900">Database Source Generator</div>
-            <div className="text-xs font-semibold text-slate-500">Chapter 1–60 verified knowledge → AI generation → card preview</div>
+            <div className="flex items-center gap-2 text-xl font-black text-slate-950"><CircleStackIcon className="h-6 w-6 text-cyan-700" /> Database Source</div>
+            <div className="mt-1 text-xs font-semibold text-slate-500">Chapter 1–60 verified knowledge → AI generation → card preview</div>
           </div>
-          <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600">
+          <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600 transition hover:bg-slate-200">
             <XMarkIcon className="h-5 w-5" />
           </button>
         </div>
@@ -119,26 +115,26 @@ export const DatabaseSourcePanel: React.FC = () => {
         <div className="mt-4 grid grid-cols-2 gap-3">
           <div>
             <label className="mb-1 block text-xs font-extrabold text-slate-600">Chapter</label>
-            <select value={chapter} onChange={(event) => setChapter(Number(event.target.value))} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm font-bold">
+            <select value={chapter} onChange={(event) => setChapter(Number(event.target.value))} className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm font-bold outline-none focus:border-cyan-500">
               {chapters.map((number) => <option key={number} value={number}>Chapter {number}</option>)}
             </select>
           </div>
           <div>
             <label className="mb-1 block text-xs font-extrabold text-slate-600">Skill</label>
-            <select value={skill} onChange={(event) => setSkill(event.target.value as DatabaseGenerationSkill)} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm font-bold">
+            <select value={skill} onChange={(event) => setSkill(event.target.value as DatabaseGenerationSkill)} className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm font-bold outline-none focus:border-cyan-500">
               {skills.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
             </select>
           </div>
         </div>
 
-        <div className="mt-4 rounded-xl bg-cyan-50 p-3 text-xs font-semibold leading-relaxed text-cyan-900">
+        <div className="mt-4 rounded-2xl border border-cyan-100 bg-gradient-to-r from-cyan-50 to-indigo-50 p-3 text-xs font-semibold leading-relaxed text-cyan-950">
           Only <b>source-extracted / verified, active</b> Chapter Knowledge is used. If a chapter has no trusted knowledge, generation is blocked instead of inventing textbook facts.
         </div>
 
         {(knowledgeCount !== null || chapterTitle) && (
-          <div className="mt-3 rounded-xl bg-slate-50 p-3 text-xs font-bold text-slate-600">
-            {chapterTitle && <div>{chapterTitle}</div>}
-            {knowledgeCount !== null && <div className="mt-1">Trusted knowledge atoms: {knowledgeCount}</div>}
+          <div className="mt-3 flex items-center justify-between rounded-2xl border border-slate-100 bg-slate-50/80 p-3 text-xs font-bold text-slate-600">
+            <div>{chapterTitle}</div>
+            {knowledgeCount !== null && <div className="rounded-full bg-white px-3 py-1 text-[10px] font-black text-cyan-700 shadow-sm">{knowledgeCount} trusted atoms</div>}
           </div>
         )}
 
@@ -146,41 +142,44 @@ export const DatabaseSourcePanel: React.FC = () => {
           type="button"
           onClick={generate}
           disabled={loading}
-          className="mt-4 w-full rounded-xl bg-cyan-700 px-5 py-4 text-sm font-extrabold text-white shadow disabled:bg-slate-300"
+          className="mt-4 w-full rounded-2xl bg-gradient-to-r from-cyan-700 via-cyan-600 to-indigo-600 px-5 py-4 text-sm font-extrabold text-white shadow-lg shadow-cyan-700/10 transition hover:-translate-y-0.5 disabled:translate-y-0 disabled:bg-slate-300"
         >
           {loading ? 'Loading knowledge & generating…' : `Generate ${skills.find((item) => item.id === skill)?.label || skill}`}
         </button>
 
         {logs.length > 0 && (
           <div className="mt-4 grid gap-2">
-            {logs.map((log) => (
-              <div key={log.step} className="rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600">
-                {log.status === 'done' ? '✓' : log.status === 'error' ? '!' : '…'} {log.step} · {log.model}
+            {logs.map((log, index) => (
+              <div key={log.step} className="flex items-center gap-3 rounded-2xl border border-slate-100 bg-slate-50/80 px-3 py-2 text-xs font-bold text-slate-600">
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[10px] font-black text-indigo-600 shadow-sm">{log.status === 'done' ? '✓' : index + 1}</span>
+                <span>{log.step}</span>
+                <span className="ml-auto rounded-full bg-white px-2 py-1 text-[9px] font-black text-slate-400">{log.model}</span>
               </div>
             ))}
           </div>
         )}
 
         {message && (
-          <div className={`mt-4 rounded-xl p-3 text-sm font-bold ${message.startsWith('Generated') ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
+          <div className={`mt-4 rounded-2xl p-3 text-sm font-bold ${message.startsWith('Generated') ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
             {message}
           </div>
         )}
 
         {generated && (
-          <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-100 p-4">
+          <div className="mt-5 rounded-[24px] border border-slate-200 bg-slate-100/80 p-4">
             <div className="mb-3 flex items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-black text-slate-900">Generated card preview</div>
-                <div className="text-xs font-semibold text-slate-500">This is the actual card produced from the selected database chapter.</div>
+                <div className="text-xs font-semibold text-slate-500">Actual output card. Card template styling is unchanged.</div>
               </div>
-              <button type="button" onClick={() => setGenerated(null)} className="rounded-lg bg-white px-3 py-2 text-xs font-extrabold text-slate-600 shadow-sm">Hide preview</button>
+              <button type="button" onClick={() => setGenerated(null)} className="rounded-xl bg-white px-3 py-2 text-xs font-extrabold text-slate-600 shadow-sm">Hide preview</button>
             </div>
-            <div className="mx-auto h-[650px] max-w-[590px] overflow-hidden rounded-xl bg-white shadow-inner">
+            <div className="mx-auto h-[650px] max-w-[590px] overflow-hidden rounded-2xl bg-white shadow-inner">
               <div style={{ transform: 'scale(0.34)', transformOrigin: 'top left', width: 1640 }}>
                 <FlashcardCanvas data={generated} />
               </div>
             </div>
+            <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-content-bank'))} className="mt-4 w-full rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-extrabold text-emerald-700">Open Content Bank & Save Draft</button>
           </div>
         )}
       </div>
