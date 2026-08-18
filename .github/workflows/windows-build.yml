@@ -21,10 +21,28 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run desktop:dist
+      - name: Verify packaged files
+        shell: pwsh
+        run: |
+          $asar = "release/win-unpacked/resources/app.asar"
+          if (!(Test-Path $asar)) { throw "app.asar not found" }
+          npx --yes asar list $asar | Out-File release/asar-files.txt
+          $listing = Get-Content release/asar-files.txt -Raw
+          if ($listing -notmatch "desktop\\main.cjs") { throw "desktop/main.cjs missing from app.asar" }
+          if ($listing -notmatch "dist\\server.cjs") { throw "dist/server.cjs missing from app.asar" }
+      - name: Calculate SHA-256
+        shell: pwsh
+        run: |
+          $file = "release/MT-EPS-TOPIK-Windows-v1.1.1.exe"
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+          "WINDOWS_SHA256=$hash" | Tee-Object -FilePath release/windows-sha256.txt
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: MT-EPS-TOPIK-Windows-v1.1.1
-          path: release/MT-EPS-TOPIK-Windows-v1.1.1.exe
+          path: |
+            release/MT-EPS-TOPIK-Windows-v1.1.1.exe
+            release/windows-sha256.txt
+            release/asar-files.txt
           if-no-files-found: error
           retention-days: 14
