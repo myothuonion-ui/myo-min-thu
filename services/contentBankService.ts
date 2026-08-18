@@ -20,6 +20,7 @@ export interface SaveDraftResult {
   questionId: string;
   contentId: string;
   status: 'draft';
+  audioStored?: boolean;
 }
 
 export async function getContentBankStatus(): Promise<ContentBankStatus> {

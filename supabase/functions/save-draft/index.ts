@@ -2,6 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const SUPABASE_URL = (Deno.env.get('SUPABASE_URL') || '').replace(/\/$/, '');
 const LEGACY_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+const LISTENING_AUDIO_BUCKET = 'listening-audio';
 
 function getAdminKey(): string {
   const raw = Deno.env.get('SUPABASE_SECRET_KEYS') || '';
@@ -130,6 +131,14 @@ function decodeJwtPayload(token: string): Record<string, any> | null {
   }
 }
 
+function decodeBase64(base64: string): Uint8Array {
+  const normalized = String(base64 || '').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+  const binary = atob(normalized);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
 async function sha256Hex(value: string): Promise<string> {
   const bytes = new TextEncoder().encode(value);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -165,6 +174,48 @@ async function adminRest(path: string, init: RequestInit = {}) {
   return text ? JSON.parse(text) : null;
 }
 
+function storageHeaders(mimeType = 'application/json'): Record<string, string> {
+  const headers: Record<string, string> = {
+    apikey: ADMIN_KEY,
+    'Content-Type': mimeType,
+  };
+  const bearerKey = LEGACY_SERVICE_ROLE_KEY || (!ADMIN_KEY.startsWith('sb_') ? ADMIN_KEY : '');
+  if (bearerKey) headers.Authorization = `Bearer ${bearerKey}`;
+  return headers;
+}
+
+async function uploadListeningAudio(storageKey: string, base64: string, mimeType: string) {
+  if (!SUPABASE_URL || !ADMIN_KEY) throw new Error('Supabase Storage environment is unavailable.');
+  const bytes = decodeBase64(base64);
+  if (bytes.byteLength > 10 * 1024 * 1024) throw new Error('Listening audio exceeds the 10 MB draft limit.');
+
+  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/${LISTENING_AUDIO_BUCKET}/${storageKey}`, {
+    method: 'POST',
+    headers: {
+      ...storageHeaders(mimeType || 'audio/wav'),
+      'x-upsert': 'false',
+    },
+    body: bytes,
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`Audio upload failed (${response.status}): ${text}`);
+  }
+
+  return { size: bytes.byteLength };
+}
+
+async function deleteListeningAudio(storageKey: string) {
+  if (!storageKey) return;
+  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/${LISTENING_AUDIO_BUCKET}`, {
+    method: 'DELETE',
+    headers: storageHeaders('application/json'),
+    body: JSON.stringify({ prefixes: [storageKey] }),
+  });
+  if (!response.ok) console.error('Audio cleanup failed:', await response.text());
+}
+
 async function requireContentAdmin(req: Request): Promise<{ email: string } | Response> {
   const auth = req.headers.get('Authorization') || '';
   const token = auth.replace(/^Bearer\s+/i, '').trim();
@@ -178,7 +229,7 @@ async function requireContentAdmin(req: Request): Promise<{ email: string } | Re
   });
 
   if (!Array.isArray(rows) || rows.length === 0) {
-    return json({ error: 'This account is not allowed to save Content Bank drafts.' }, 403);
+    return json({ error: 'This account is not allowed to save Content Bank drafts.', email }, 403);
   }
 
   return { email };
@@ -188,13 +239,14 @@ Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
 
   let createdQuestionId: string | null = null;
+  let uploadedAudioKey: string | null = null;
 
   try {
     const admin = await requireContentAdmin(req);
     if (admin instanceof Response) return admin;
 
     if (req.method === 'GET') {
-      return json({ ok: true, mode: 'edge_function', authorized: true, email: admin.email });
+      return json({ ok: true, mode: 'edge_function', authorized: true, email: admin.email, audioStorage: LISTENING_AUDIO_BUCKET });
     }
 
     if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
@@ -229,7 +281,7 @@ Deno.serve(async (req: Request) => {
         content_id: contentId,
         chapter_number: chapter,
         skill,
-        question_family: String(content.type),
+        question_family: String(content.listening_type || content.type),
         title: deriveTitle(content),
         passage: content.passage || content.korean_passage || null,
         question_text: questionText,
@@ -281,6 +333,38 @@ Deno.serve(async (req: Request) => {
           explanation_mm: explanationMm,
           transcript_kr: transcriptKr,
           vocabulary,
+          solution_metadata: content.type === 'listening' ? {
+            listening_type: content.listening_type || null,
+            tts_model: content.tts_model || null,
+            tts_voice: content.tts_voice || null,
+          } : {},
+        }),
+      });
+    }
+
+    if (content.type === 'listening' && typeof content.audio_base64 === 'string' && content.audio_base64.length > 0) {
+      const mimeType = normalizeText(content.audio_mime_type) || 'audio/wav';
+      const extension = mimeType === 'audio/wav' ? 'wav' : 'bin';
+      const storageKey = `questions/${question.id}/${contentId}.${extension}`;
+      const upload = await uploadListeningAudio(storageKey, content.audio_base64, mimeType);
+      uploadedAudioKey = storageKey;
+
+      await adminRest('question_assets', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          question_id: question.id,
+          asset_type: 'audio',
+          storage_provider: 'supabase',
+          storage_key: storageKey,
+          mime_type: mimeType,
+          metadata: {
+            bucket: LISTENING_AUDIO_BUCKET,
+            private: true,
+            size_bytes: upload.size,
+            tts_model: content.tts_model || null,
+            tts_voice: content.tts_voice || null,
+          },
         }),
       });
     }
@@ -290,9 +374,18 @@ Deno.serve(async (req: Request) => {
       questionId: question.id,
       contentId: question.content_id || contentId,
       status: 'draft',
+      audioStored: Boolean(uploadedAudioKey),
     });
   } catch (error: any) {
     console.error('save-draft error', error);
+
+    if (uploadedAudioKey) {
+      try {
+        await deleteListeningAudio(uploadedAudioKey);
+      } catch (cleanupError) {
+        console.error('Audio cleanup error', cleanupError);
+      }
+    }
 
     if (createdQuestionId) {
       try {
@@ -301,7 +394,7 @@ Deno.serve(async (req: Request) => {
           headers: { Prefer: 'return=minimal' },
         });
       } catch (cleanupError) {
-        console.error('save-draft cleanup error', cleanupError);
+        console.error('save-draft cleanup error:', cleanupError);
       }
     }
 
