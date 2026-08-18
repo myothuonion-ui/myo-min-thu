@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { SpeakerWaveIcon, XMarkIcon, PaperClipIcon } from '@heroicons/react/24/solid';
 import { generateListeningContent } from '../services/listeningService';
 import type { ListeningData } from '../types';
@@ -13,6 +13,12 @@ export const ListeningGeneratorPanel: React.FC = () => {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [showTranscript, setShowTranscript] = useState(false);
+
+  useEffect(() => {
+    const handleOpen = () => setOpen(true);
+    window.addEventListener('topik:open-listening', handleOpen);
+    return () => window.removeEventListener('topik:open-listening', handleOpen);
+  }, []);
 
   const audioSrc = useMemo(() => data?.audio_base64
     ? `data:${data.audio_mime_type || 'audio/wav'};base64,${data.audio_base64}`
@@ -59,27 +65,17 @@ export const ListeningGeneratorPanel: React.FC = () => {
     }
   };
 
-  if (!open) {
-    return (
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="fixed bottom-4 left-4 z-40 flex items-center gap-2 rounded-full bg-violet-700 px-4 py-3 text-sm font-extrabold text-white shadow-xl active:scale-95"
-      >
-        <SpeakerWaveIcon className="h-5 w-5" /> Listening
-      </button>
-    );
-  }
+  if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 p-4 backdrop-blur-sm">
-      <div className="mx-auto my-4 max-w-3xl rounded-3xl bg-white p-5 shadow-2xl">
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-4">
+    <div className="fixed inset-0 z-[80] overflow-y-auto bg-slate-950/45 p-4 backdrop-blur-md">
+      <div className="mx-auto my-4 max-w-3xl overflow-hidden rounded-[28px] border border-white/80 bg-white/90 p-5 shadow-[0_30px_100px_rgba(15,23,42,0.22)] backdrop-blur-2xl">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 pb-4">
           <div>
-            <div className="text-xl font-black text-slate-900">EPS-TOPIK Listening + Audio</div>
-            <div className="text-xs font-semibold text-slate-500">GLM/Gemini question generation → Gemini QA → Gemini TTS</div>
+            <div className="flex items-center gap-2 text-xl font-black text-slate-950"><SpeakerWaveIcon className="h-6 w-6 text-violet-600" /> EPS-TOPIK Listening Studio</div>
+            <div className="mt-1 text-xs font-semibold text-slate-500">GLM/Gemini generation → independent QA → Gemini TTS</div>
           </div>
-          <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600">
+          <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600 transition hover:bg-slate-200">
             <XMarkIcon className="h-5 w-5" />
           </button>
         </div>
@@ -93,7 +89,7 @@ export const ListeningGeneratorPanel: React.FC = () => {
         />
 
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-700">
+          <label className="flex cursor-pointer items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-bold text-slate-700 shadow-sm transition hover:-translate-y-0.5">
             <PaperClipIcon className="h-5 w-5" />
             {file ? file.name : 'Attach source image'}
             <input type="file" accept="image/*" className="hidden" onChange={(event) => setFile(event.target.files?.[0] || null)} />
@@ -103,7 +99,7 @@ export const ListeningGeneratorPanel: React.FC = () => {
             type="button"
             onClick={generate}
             disabled={loading || (!source.trim() && !file)}
-            className="ml-auto rounded-xl bg-violet-700 px-5 py-3 text-sm font-extrabold text-white shadow disabled:cursor-not-allowed disabled:bg-slate-300"
+            className="ml-auto rounded-2xl bg-gradient-to-r from-violet-700 via-indigo-600 to-cyan-600 px-5 py-3 text-sm font-extrabold text-white shadow-lg shadow-violet-600/10 transition hover:-translate-y-0.5 disabled:translate-y-0 disabled:bg-slate-300"
           >
             {loading ? 'Generating…' : 'Generate Listening'}
           </button>
@@ -111,21 +107,23 @@ export const ListeningGeneratorPanel: React.FC = () => {
 
         {logs.length > 0 && (
           <div className="mt-4 grid gap-2 sm:grid-cols-2">
-            {logs.map((log) => (
-              <div key={log.step} className="rounded-xl bg-slate-50 px-3 py-2 text-xs font-bold text-slate-600">
-                {log.status === 'done' ? '✓' : log.status === 'error' ? '!' : '…'} {log.step} · {log.model}
+            {logs.map((log, index) => (
+              <div key={log.step} className="flex items-center gap-3 rounded-2xl border border-slate-100 bg-slate-50/80 px-3 py-2 text-xs font-bold text-slate-600">
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-white text-[10px] font-black text-violet-600 shadow-sm">{log.status === 'done' ? '✓' : index + 1}</span>
+                <span className="truncate">{log.step}</span>
+                <span className="ml-auto rounded-full bg-white px-2 py-1 text-[9px] font-black text-slate-400">{log.model}</span>
               </div>
             ))}
           </div>
         )}
 
-        {error && <div className="mt-4 rounded-xl bg-rose-50 p-3 text-sm font-bold text-rose-700">{error}</div>}
+        {error && <div className="mt-4 rounded-2xl bg-rose-50 p-3 text-sm font-bold text-rose-700">{error}</div>}
 
         {data && (
-          <div className="mt-5 rounded-2xl border border-violet-200 bg-violet-50/40 p-4">
+          <div className="mt-5 rounded-[24px] border border-violet-100 bg-gradient-to-br from-violet-50/80 to-cyan-50/50 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-lg font-black text-slate-900">{data.title}</div>
-              <div className="rounded-full bg-violet-100 px-3 py-1 text-xs font-extrabold text-violet-700">{data.listening_type} · {data.speaker_mode}</div>
+              <div className="rounded-full bg-white px-3 py-1 text-xs font-extrabold text-violet-700 shadow-sm">{data.listening_type} · {data.speaker_mode}</div>
             </div>
 
             {audioSrc ? (
@@ -137,21 +135,21 @@ export const ListeningGeneratorPanel: React.FC = () => {
             <div className="mt-5 text-base font-black text-slate-900">{data.question_text}</div>
             <div className="mt-3 grid gap-2">
               {data.options.map((option, index) => (
-                <div key={option.id} className="rounded-xl bg-white px-4 py-3 text-sm font-bold text-slate-700 shadow-sm">
+                <div key={option.id} className="rounded-2xl bg-white px-4 py-3 text-sm font-bold text-slate-700 shadow-sm">
                   {['①', '②', '③', '④'][index]} {option.text}
                 </div>
               ))}
             </div>
 
-            <div className="mt-4 rounded-xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800">정답: {data.correct_answer}</div>
-            <div className="mt-2 rounded-xl bg-white p-3 text-sm font-semibold leading-relaxed text-slate-700">{data.explanation_mm}</div>
+            <div className="mt-4 rounded-2xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800">정답: {data.correct_answer}</div>
+            <div className="mt-2 rounded-2xl bg-white p-3 text-sm font-semibold leading-relaxed text-slate-700">{data.explanation_mm}</div>
 
             <button type="button" onClick={() => setShowTranscript((value) => !value)} className="mt-3 text-xs font-extrabold text-violet-700 underline">
               {showTranscript ? 'Hide transcript' : 'Show private transcript'}
             </button>
-            {showTranscript && <pre className="mt-2 whitespace-pre-wrap rounded-xl bg-slate-900 p-3 text-xs text-slate-100">{data.transcript_kr}</pre>}
+            {showTranscript && <pre className="mt-2 whitespace-pre-wrap rounded-2xl bg-slate-950 p-3 text-xs text-slate-100">{data.transcript_kr}</pre>}
 
-            <div className="mt-4 text-xs font-bold text-slate-500">This item is already sent to EPS Content Bank Draft panel. Choose Chapter and press Save Draft there.</div>
+            <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-content-bank'))} className="mt-4 w-full rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-extrabold text-emerald-700">Open Content Bank & Save Draft</button>
           </div>
         )}
       </div>
