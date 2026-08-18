@@ -18,8 +18,10 @@ export const DesktopUpdatePanel: React.FC = () => {
   const [result, setResult] = useState<any>(null);
 
   useEffect(() => {
-    if (!window.epsDesktop) return;
-    window.epsDesktop.getVersion().then(setVersion).catch(() => setVersion(null));
+    if (window.epsDesktop) window.epsDesktop.getVersion().then(setVersion).catch(() => setVersion(null));
+    const handleOpen = () => setOpen(true);
+    window.addEventListener('topik:open-updates', handleOpen);
+    return () => window.removeEventListener('topik:open-updates', handleOpen);
   }, []);
 
   if (!window.epsDesktop) return null;
@@ -35,27 +37,17 @@ export const DesktopUpdatePanel: React.FC = () => {
     }
   };
 
-  if (!open) {
-    return (
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="fixed left-4 top-20 z-40 rounded-full bg-slate-900 px-4 py-3 text-xs font-extrabold text-white shadow-xl"
-      >
-        MT EPS TOPIK {version ? `v${version}` : ''}
-      </button>
-    );
-  }
+  if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl">
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-md">
+      <div className="w-full max-w-md overflow-hidden rounded-[28px] border border-white/80 bg-white/92 p-5 shadow-[0_30px_100px_rgba(15,23,42,0.22)] backdrop-blur-2xl">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className="text-xl font-black text-slate-900">MT EPS TOPIK</div>
+            <div className="text-xl font-black text-slate-950">MT EPS TOPIK</div>
             <div className="mt-1 text-sm font-bold text-slate-500">Installed version: {version || 'Unknown'}</div>
           </div>
-          <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600">
+          <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600 transition hover:bg-slate-200">
             <XMarkIcon className="h-5 w-5" />
           </button>
         </div>
@@ -64,14 +56,14 @@ export const DesktopUpdatePanel: React.FC = () => {
           type="button"
           onClick={check}
           disabled={checking}
-          className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-4 text-sm font-extrabold text-white disabled:bg-slate-300"
+          className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-600 px-4 py-4 text-sm font-extrabold text-white shadow-lg shadow-indigo-500/10 transition hover:-translate-y-0.5 disabled:translate-y-0 disabled:bg-slate-300"
         >
           <ArrowPathIcon className={`h-5 w-5 ${checking ? 'animate-spin' : ''}`} />
           {checking ? 'Checking…' : 'Check for Updates'}
         </button>
 
         {result && (
-          <div className={`mt-4 rounded-xl p-4 text-sm font-bold ${result.ok ? (result.available ? 'bg-indigo-50 text-indigo-800' : 'bg-emerald-50 text-emerald-800') : 'bg-rose-50 text-rose-700'}`}>
+          <div className={`mt-4 rounded-2xl p-4 text-sm font-bold ${result.ok ? (result.available ? 'bg-indigo-50 text-indigo-800' : 'bg-emerald-50 text-emerald-800') : 'bg-rose-50 text-rose-700'}`}>
             {!result.ok ? (
               <div>{result.error || 'Update check failed.'}</div>
             ) : result.available ? (
@@ -86,7 +78,7 @@ export const DesktopUpdatePanel: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => window.epsDesktop!.openUpdate(result.windowsUrl)}
-                    className="mt-4 w-full rounded-lg bg-indigo-700 px-3 py-3 text-xs font-extrabold text-white"
+                    className="mt-4 w-full rounded-xl bg-indigo-700 px-3 py-3 text-xs font-extrabold text-white"
                   >
                     Download Update
                   </button>
