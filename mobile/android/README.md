@@ -1,30 +1,37 @@
-# MT EPS TOPIK Android updater
+# MT EPS TOPIK Android
 
-This directory contains the native verified-APK updater bridge that matches the web UI updater contract (`window.epsAndroid`).
+The Android app is now implemented as a real buildable project under `/android`.
 
-## Required integration into the existing Android shell
+## What is included
 
-1. Copy `EpsAndroidNative.kt` into the existing Android app module and update its Kotlin package line to the app's real namespace if needed.
-2. Attach it to the existing WebView after JavaScript is enabled:
+- Native Android WebView shell using application id `com.mteps.topik`.
+- The current Vite/React application is bundled into the APK at build time; flashcard/output templates are unchanged.
+- A localhost Android server at `127.0.0.1:38111` serves the bundled app so existing relative `/api/*` calls continue to work.
+- Native Android equivalents for `/api/glm-chat` and `/api/generate-image` keep GLM/NVIDIA and Cloudflare generation available without Node.js on the phone.
+- Supabase Edge/Auth calls remain HTTPS calls from the existing web application.
+- `window.epsAndroid` updater bridge supports: check → APK download → SHA-256 verification → Android installer confirmation.
+- Android 8+ `Install unknown apps` permission is requested only when an update needs to be installed.
 
-```kotlin
-webView.settings.javaScriptEnabled = true
-webView.addJavascriptInterface(EpsAndroidNative(this, webView), "EpsAndroidNative")
-```
+## Builds
 
-3. Merge `AndroidManifest.updater.xml` into the app manifest.
-4. Copy `update_file_paths.xml` to `app/src/main/res/xml/update_file_paths.xml`.
-5. Keep the same Android `applicationId` and the same permanent release keystore that signed v1.1.0. Android will reject an update APK if either identity changes.
-6. Build the release APK, calculate SHA-256, upload it to the public `mt-eps-topik-releases` GitHub Release, then update `version.json` fields `androidVersion`, `androidUrl`, and `androidSha256`.
+`.github/workflows/android-build.yml` builds:
 
-## Runtime flow
+- `MT-EPS-TOPIK-Android-v1.1.6-test.apk` with package `com.mteps.topik.dev`, so it can be installed alongside an older production build for testing.
+- A production release APK. It is signed automatically only when the permanent Android release signing secrets are configured in GitHub Actions; otherwise CI intentionally produces an unsigned release APK instead of inventing a new signing identity.
 
-`Check for Updates` → reads `androidVersion` from the shared manifest → `Update Now` → downloads the APK inside the app → SHA-256 verification → Android system installer confirmation → replace installed app.
+## Permanent release signing
 
-Android does not allow a normal sideloaded app to silently replace itself. On Android 8+ the user may need to enable **Install unknown apps** for MT EPS TOPIK once. The bridge opens that system screen when required.
+To update an already-installed production Android APK without uninstalling it, Android requires both the same `applicationId` and the same signing certificate. The build expects these GitHub Actions secrets:
 
-## Security rules
+- `ANDROID_KEYSTORE_B64`
+- `ANDROID_STORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
 
-- Only release assets under `https://github.com/myothuonion-ui/mt-eps-topik-releases/releases/download/` are accepted.
-- Installation is blocked if `androidSha256` is missing, malformed, or does not match the downloaded APK.
-- Never commit the Android release keystore, keystore password, API keys, or signing secrets.
+The keystore and passwords must never be committed to the repository. If the old v1.1.0 signing key cannot be recovered, the production app must be installed once with a new permanent signing key; every later Android update can then use the verified in-app updater normally.
+
+## Runtime update flow
+
+`Check for Updates` → read `androidVersion/androidUrl/androidSha256` → download inside the app → verify SHA-256 → Android system install confirmation → replace app.
+
+Only release assets under the public `myothuonion-ui/mt-eps-topik-releases` GitHub Releases path are accepted.

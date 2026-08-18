@@ -1,0 +1,93 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build web bundle
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+          rm -rf android/app/src/main/assets/web
+          mkdir -p android/app/src/main/assets/web
+          cp -R dist/* android/app/src/main/assets/web/
+
+      - name: Prepare Android release signing if configured
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > android/app/release.jks
+            echo "release signing key restored"
+          else
+            echo "release signing secrets are not configured; release APK will be unsigned"
+          fi
+
+      - name: Build Android test and release APKs
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/android/app/release.jks
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle -p android :app:assembleDebug :app:assembleRelease --stacktrace
+
+      - name: Collect APKs and SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release/android
+          cp android/app/build/outputs/apk/debug/app-debug.apk release/android/MT-EPS-TOPIK-Android-v1.1.6-test.apk
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk release/android/MT-EPS-TOPIK-Android-v1.1.6.apk
+            echo "SIGNED_RELEASE=true" >> "$GITHUB_ENV"
+          elif [ -f android/app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release-unsigned.apk release/android/MT-EPS-TOPIK-Android-v1.1.6-unsigned.apk
+            echo "SIGNED_RELEASE=false" >> "$GITHUB_ENV"
+          else
+            echo "release APK not found" >&2
+            exit 1
+          fi
+          sha256sum release/android/*.apk | tee release/android/android-sha256.txt
+
+      - name: Verify APK package metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=release/android/MT-EPS-TOPIK-Android-v1.1.6-test.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | tee release/android/aapt-badging.txt
+          grep -q "package: name='com.mteps.topik.dev'" release/android/aapt-badging.txt
+          grep -q "versionName='1.1.6-test'" release/android/aapt-badging.txt
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MT-EPS-TOPIK-Android-v1.1.6
+          path: release/android/*
+          if-no-files-found: error
+          retention-days: 14
