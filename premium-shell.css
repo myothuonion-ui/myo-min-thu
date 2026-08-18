@@ -21,6 +21,11 @@ body {
   color: var(--studio-ink);
 }
 
+/* Settings is launched from the premium sidebar. Keep the existing settings drawer, hide only its legacy floating gear trigger. */
+button[aria-label="Settings"] {
+  display: none !important;
+}
+
 .premium-main {
   min-height: 100vh;
   margin-left: 236px;
