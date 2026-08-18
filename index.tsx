@@ -7,16 +7,21 @@ import { ListeningGeneratorPanel } from './components/ListeningGeneratorPanel';
 import { DatabaseSourcePanel } from './components/DatabaseSourcePanel';
 import { KnowledgeImportPanel } from './components/KnowledgeImportPanel';
 import { DesktopUpdatePanel } from './components/DesktopUpdatePanel';
+import { PremiumWorkspaceShell } from './components/PremiumWorkspaceShell';
+import './premium-shell.css';
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
-  throw new Error("Could not find root element to mount to");
+  throw new Error('Could not find root element to mount to');
 }
 
 const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>
-    <App />
+    <PremiumWorkspaceShell />
+    <main className="premium-main">
+      <App />
+    </main>
     <AppSettingsPanel />
     <DesktopUpdatePanel />
     <DatabaseSourcePanel />
