@@ -54,8 +54,26 @@ test('primary navigation uses full-page workspaces and keeps only secondary dial
   assert.match(library, /<KnowledgeImportPanel embedded hideHeader \/>/);
   assert.match(shell, /<AppSettingsPanel embedded \/>/);
   assert.match(navigation, /data-ui-design="ink-studio"/);
-  assert.match(navigation, /Official data · Chapter 1–60/);
+  for (const label of ['Create', 'Library', 'Listen', 'Drafts', 'Settings']) {
+    assert.match(navigation, new RegExp(`label: '${label}'`));
+  }
   assert.match(read('premium-shell.css'), /\.studio-workspace-page/);
+});
+
+test('approved Ink Generator controls are inline and embedded Library owns one page scroll', () => {
+  const app = read('App.tsx');
+  const db = read('components/DatabaseSourcePanel.tsx');
+  const css = read('premium-shell.css');
+  assert.match(app, /ink-generator-compose/);
+  assert.match(app, /ink-quick-card-types/);
+  assert.match(app, /const quickModeOrder = \['vocab', 'grammar', 'reading', 'blank'\]/);
+  assert.match(app, /Card type/);
+  assert.doesNotMatch(app, /5-Line Custom Icon/);
+  assert.match(db, /library-page-scroll-content/);
+  assert.match(db, /embedded \? 'studio-workspace-panel flex w-full max-w-6xl flex-col overflow-visible/);
+  assert.match(css, /\.ink-library \.library-page-scroll-content/);
+  assert.match(css, /overflow: visible !important/);
+  assert.match(css, /padding: calc\(92px \+ env\(safe-area-inset-top\)\) 8px calc\(116px \+ env\(safe-area-inset-bottom\)\)/);
 });
 
 test('DB Source exposes Official Data, Generator Input, filters, and secure load actions', () => {
