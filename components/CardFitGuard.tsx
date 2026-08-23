@@ -13,10 +13,12 @@ interface CardFitGuardProps {
 export const CardFitGuard: React.FC<CardFitGuardProps> = ({ content, onChange, compact = false }) => {
   const cardRef = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<CardFitState>('checking');
+  const [issues, setIssues] = useState<string[]>([]);
 
   useEffect(() => {
     let cancelled = false;
     setState('checking');
+    setIssues([]);
     onChange?.('checking');
 
     const measure = async () => {
@@ -29,14 +31,23 @@ export const CardFitGuard: React.FC<CardFitGuardProps> = ({ content, onChange, c
       const rootRect = root.getBoundingClientRect();
       const tolerance = 4;
       let clipped = root.scrollWidth > root.clientWidth + tolerance || root.scrollHeight > root.clientHeight + tolerance;
+      const detected: string[] = [];
       const nodes = Array.from(root.querySelectorAll('*')) as HTMLElement[];
       for (const node of nodes) {
         const style = window.getComputedStyle(node);
         if (style.display === 'none' || style.visibility === 'hidden') continue;
         const rect = node.getBoundingClientRect();
-        if (rect.right > rootRect.right + tolerance || rect.bottom > rootRect.bottom + tolerance || rect.left < rootRect.left - tolerance) {
+        const ownScrollOverflow = node.clientWidth > 0 && node.clientHeight > 0 && (
+          node.scrollWidth > node.clientWidth + tolerance || node.scrollHeight > node.clientHeight + tolerance
+        );
+        const outsideRoot = rect.right > rootRect.right + tolerance || rect.bottom > rootRect.bottom + tolerance || rect.left < rootRect.left - tolerance;
+        if (ownScrollOverflow || outsideRoot) {
           clipped = true;
-          break;
+          const sample = String(node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 72);
+          if (sample && !detected.some((item) => item.includes(sample.slice(0, 32)))) {
+            detected.push(sample);
+          }
+          if (detected.length >= 3) break;
         }
       }
 
@@ -44,6 +55,7 @@ export const CardFitGuard: React.FC<CardFitGuardProps> = ({ content, onChange, c
       const extended = (content.type === 'reading' || content.type === 'blank') && root.clientHeight > standard.height + tolerance;
       const next: CardFitState = clipped ? 'overflow' : extended ? 'extended' : 'fits';
       setState(next);
+      setIssues(detected);
       onChange?.(next);
     };
     measure();
@@ -67,7 +79,10 @@ export const CardFitGuard: React.FC<CardFitGuardProps> = ({ content, onChange, c
 
   return (
     <>
-      <div className={`rounded-xl border px-3 py-2 text-xs font-extrabold ${appearance}`}>{compact ? label.split('—')[0].trim() : label}</div>
+      <div className={`rounded-xl border px-3 py-2 text-xs font-extrabold ${appearance}`}>
+        <div>{compact ? label.split('—')[0].trim() : label}</div>
+        {!compact && state === 'overflow' && issues.length > 0 && <div className="mt-1 space-y-1 font-semibold">{issues.map((issue) => <div key={issue}>• “{issue}{issue.length >= 72 ? '…' : ''}”</div>)}</div>}
+      </div>
       <div aria-hidden="true" style={{ position: 'fixed', left: '-12000px', top: 0, visibility: 'hidden', pointerEvents: 'none' }}>
         <FlashcardCanvas ref={cardRef} data={content} broadcast={false} />
       </div>

@@ -8,6 +8,9 @@ import {
   PhotoIcon,
   UserCircleIcon,
   SpeakerWaveIcon,
+  PlayIcon,
+  StopIcon,
+  TrashIcon,
   XMarkIcon,
 } from '@heroicons/react/24/solid';
 import { getContentBankStatus, type ContentBankStatus } from '../services/contentBankService';
@@ -27,6 +30,7 @@ import {
   type ListeningVoiceSettings,
   type WatermarkSettings,
 } from '../services/appSettingsService';
+import { generateListeningVoiceSample } from '../services/listeningService';
 
 const defaultWatermarkSettings: Omit<WatermarkSettings, 'logo'> = {
   opacity: 0.2,
@@ -61,6 +65,11 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
   const [watermark, setWatermark] = useState<Omit<WatermarkSettings, 'logo'>>(defaultWatermarkSettings);
   const logoInputRef = useRef<HTMLInputElement>(null);
   const [listeningVoices, setListeningVoices] = useState<ListeningVoiceSettings>(getListeningVoiceSettings());
+  const [voiceSampleMode, setVoiceSampleMode] = useState<'single' | 'double'>('single');
+  const [voiceSampleText, setVoiceSampleText] = useState('안녕하세요. 오늘은 한국어 듣기 연습을 하겠습니다.');
+  const [voiceSample, setVoiceSample] = useState<{ src: string; label: string } | null>(null);
+  const [voiceSampleBusy, setVoiceSampleBusy] = useState(false);
+  const voiceSampleRef = useRef<HTMLAudioElement>(null);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -125,6 +134,29 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
   const saveAudio = () => {
     saveListeningVoiceSettings(listeningVoices);
     setMessage('Listening voice settings saved.');
+  };
+
+  const clearVoiceSample = () => {
+    voiceSampleRef.current?.pause();
+    if (voiceSampleRef.current) voiceSampleRef.current.currentTime = 0;
+    setVoiceSample(null);
+  };
+
+  const handleGenerateVoiceSample = async () => {
+    if (voiceSampleBusy) return;
+    setVoiceSampleBusy(true);
+    setMessage(null);
+    clearVoiceSample();
+    try {
+      saveListeningVoiceSettings(listeningVoices);
+      const result = await generateListeningVoiceSample(voiceSampleText, voiceSampleMode, getProviderSettings().geminiApiKey);
+      setVoiceSample({ src: `data:${result.audioMimeType};base64,${result.audioBase64}`, label: result.voiceLabel });
+      setMessage('Voice sample generated. It is temporary and was not saved to the database.');
+    } catch (error: any) {
+      setMessage(`Voice sample error: ${error?.message || 'Generation failed.'}`);
+    } finally {
+      setVoiceSampleBusy(false);
+    }
   };
 
   const handleLogo = (file?: File | null) => {
@@ -320,16 +352,43 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                   ] as const).map(([key, label]) => (
                     <label key={key} className="block">
                       <span className="mb-1 block text-xs font-extrabold text-slate-600">{label}</span>
-                      <select value={listeningVoices[key]} onChange={(event) => setListeningVoices((current) => ({ ...current, [key]: event.target.value }))} className={inputClass}>
+                      <select value={listeningVoices[key]} onChange={(event) => { clearVoiceSample(); setListeningVoices((current) => ({ ...current, [key]: event.target.value })); }} className={inputClass}>
                         {ttsVoices.map(([name, style]) => <option key={name} value={name}>{name} — {style}</option>)}
                       </select>
                     </label>
                   ))}
                   <label className="block">
                     <span className="mb-1 block text-xs font-extrabold text-slate-600">Voice direction</span>
-                    <textarea rows={3} maxLength={300} value={listeningVoices.direction} onChange={(event) => setListeningVoices((current) => ({ ...current, direction: event.target.value }))} className={inputClass} placeholder="Example: Calm, clear Korean exam voice at a slightly slow pace." />
+                    <textarea rows={3} maxLength={300} value={listeningVoices.direction} onChange={(event) => { clearVoiceSample(); setListeningVoices((current) => ({ ...current, direction: event.target.value })); }} className={inputClass} placeholder="Example: Calm, clear Korean exam voice at a slightly slow pace." />
                   </label>
                   <button type="button" onClick={saveAudio} className="w-full rounded-xl bg-violet-600 px-4 py-3 text-sm font-extrabold text-white">Save Listening Voices</button>
+                  <div className="border-t-2 border-slate-900 pt-4">
+                    <div className="text-sm font-black text-slate-950">Voice test</div>
+                    <div className="mt-1 text-xs font-semibold text-slate-500">Generate and listen before using the voice in a question.</div>
+                    <div className="mt-3 grid grid-cols-2 border-2 border-slate-900">
+                      {(['single', 'double'] as const).map((mode) => (
+                        <button key={mode} type="button" onClick={() => { clearVoiceSample(); setVoiceSampleMode(mode); }} className={`px-3 py-3 text-xs font-extrabold ${voiceSampleMode === mode ? 'bg-slate-950 text-white' : 'bg-transparent text-slate-700'}`}>{mode === 'single' ? 'Single speaker' : 'Two speakers'}</button>
+                      ))}
+                    </div>
+                    <label className="mt-3 block">
+                      <span className="mb-1 block text-xs font-extrabold text-slate-600">Korean sample text</span>
+                      <textarea rows={4} value={voiceSampleText} onChange={(event) => { clearVoiceSample(); setVoiceSampleText(event.target.value); }} className={inputClass} placeholder={voiceSampleMode === 'double' ? 'Man: 안녕하세요.\nWoman: 네, 안녕하세요.' : '안녕하세요.'} />
+                    </label>
+                    <button type="button" onClick={handleGenerateVoiceSample} disabled={voiceSampleBusy} className="mt-3 flex w-full items-center justify-center gap-2 bg-slate-950 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-400">
+                      <SpeakerWaveIcon className="h-5 w-5" /> {voiceSampleBusy ? 'Generating sample…' : 'Generate voice sample'}
+                    </button>
+                    {voiceSample && (
+                      <div className="mt-3 border-l-4 border-[#e5523b] bg-[#fff7e9] p-3">
+                        <audio ref={voiceSampleRef} src={voiceSample.src} preload="metadata" />
+                        <div className="text-xs font-black text-slate-900">Sample ready · {voiceSample.label}</div>
+                        <div className="mt-3 grid grid-cols-3 gap-2">
+                          <button type="button" onClick={() => voiceSampleRef.current?.play()} className="flex items-center justify-center gap-1 bg-slate-950 px-2 py-2 text-xs font-extrabold text-white"><PlayIcon className="h-4 w-4" /> Play</button>
+                          <button type="button" onClick={() => voiceSampleRef.current?.pause()} className="flex items-center justify-center gap-1 border-2 border-slate-900 px-2 py-2 text-xs font-extrabold text-slate-900"><StopIcon className="h-4 w-4" /> Stop</button>
+                          <button type="button" onClick={clearVoiceSample} className="flex items-center justify-center gap-1 border-2 border-rose-600 px-2 py-2 text-xs font-extrabold text-rose-700"><TrashIcon className="h-4 w-4" /> Clear</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <div className="rounded-xl bg-amber-50 p-3 text-xs font-semibold leading-relaxed text-amber-800">Voice choices are free to configure. Audio generation still uses the Gemini API quota; it is not an unlimited cloud TTS service.</div>
                 </div>
               )}

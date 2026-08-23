@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { SpeakerWaveIcon, XMarkIcon, PaperClipIcon } from '@heroicons/react/24/solid';
 import { generateListeningContent } from '../services/listeningService';
 import type { ListeningData } from '../types';
@@ -15,6 +15,7 @@ export const ListeningGeneratorPanel: React.FC<{ embedded?: boolean }> = ({ embe
   const [error, setError] = useState<string | null>(null);
   const [showTranscript, setShowTranscript] = useState(false);
   const [speakerChoice, setSpeakerChoice] = useState<'auto' | 'single' | 'double'>('auto');
+  const generationRun = useRef(0);
 
   useEffect(() => {
     const handleOpen = () => setOpen(true);
@@ -28,6 +29,7 @@ export const ListeningGeneratorPanel: React.FC<{ embedded?: boolean }> = ({ embe
 
   const generate = async () => {
     if (loading) return;
+    const run = ++generationRun.current;
     setLoading(true);
     setError(null);
     setData(null);
@@ -62,13 +64,22 @@ export const ListeningGeneratorPanel: React.FC<{ embedded?: boolean }> = ({ embe
           return next;
         });
       });
+      if (run !== generationRun.current) return;
       setData(result);
       window.dispatchEvent(new CustomEvent('topik:load-generator-content', { detail: result }));
     } catch (err: any) {
+      if (run !== generationRun.current) return;
       setError(err?.message || 'Listening generation failed.');
     } finally {
-      setLoading(false);
+      if (run === generationRun.current) setLoading(false);
     }
+  };
+
+  const cancelGeneration = () => {
+    generationRun.current += 1;
+    setLoading(false);
+    setLogs([]);
+    setError('Generation cancelled. Your source text and image were kept.');
   };
 
   if (!open && !embedded) return null;
@@ -79,7 +90,7 @@ export const ListeningGeneratorPanel: React.FC<{ embedded?: boolean }> = ({ embe
         <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 pb-4">
           <div>
             <div className="flex items-center gap-2 text-xl font-black text-slate-950"><SpeakerWaveIcon className="h-6 w-6 text-violet-600" /> MT EPS TOPIK Listening</div>
-            <div className="mt-1 text-xs font-semibold text-slate-500">GLM/Gemini generation → independent QA → Gemini TTS</div>
+            <div className="mt-1 text-xs font-semibold text-slate-500">Draft → independent QA → edit → approved Gemini TTS</div>
           </div>
           {!embedded && <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600 transition hover:bg-slate-200">
             <XMarkIcon className="h-5 w-5" />
@@ -107,14 +118,14 @@ export const ListeningGeneratorPanel: React.FC<{ embedded?: boolean }> = ({ embe
             <input type="file" accept="image/*" className="hidden" onChange={(event) => setFile(event.target.files?.[0] || null)} />
           </label>
           {file && <button type="button" onClick={() => setFile(null)} className="text-xs font-bold text-rose-600">Remove image</button>}
-          <button
-            type="button"
-            onClick={generate}
-            disabled={loading}
-            className="ml-auto rounded-2xl bg-gradient-to-r from-violet-700 via-indigo-600 to-cyan-600 px-5 py-3 text-sm font-extrabold text-white shadow-lg shadow-violet-600/10 transition hover:-translate-y-0.5 disabled:translate-y-0 disabled:bg-slate-300"
-          >
-            {loading ? 'Generating…' : source.trim() || file ? 'Generate Listening' : 'Full Auto Listening'}
-          </button>
+          <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'audio' }))} className="border-2 border-slate-800 bg-transparent px-4 py-3 text-xs font-extrabold text-slate-800">Voice settings & test</button>
+          {loading ? (
+            <button type="button" onClick={cancelGeneration} className="ml-auto border-2 border-rose-600 bg-transparent px-5 py-3 text-sm font-extrabold text-rose-700">Cancel generation</button>
+          ) : (
+            <button type="button" onClick={generate} className="ml-auto bg-slate-950 px-5 py-3 text-sm font-extrabold text-white transition hover:bg-[#e5523b] hover:text-slate-950">
+              {source.trim() || file ? 'Generate editable draft' : 'Full Auto editable draft'}
+            </button>
+          )}
         </div>
 
         {logs.length > 0 && (
@@ -141,7 +152,7 @@ export const ListeningGeneratorPanel: React.FC<{ embedded?: boolean }> = ({ embe
             {audioSrc ? (
               <audio controls preload="metadata" src={audioSrc} className="mt-4 w-full" />
             ) : (
-              <div className="mt-4 rounded-xl bg-amber-50 p-3 text-sm font-bold text-amber-700">Question generated, but TTS audio failed. Retry after checking Gemini model/quota.</div>
+              <div className="mt-4 border-l-4 border-amber-500 bg-amber-50 p-3 text-sm font-bold text-amber-800">Text draft ready. Review the transcript in Generator, then choose Generate Audio with Saved Voices.</div>
             )}
 
             <div className="mt-5 text-base font-black text-slate-900">{data.question_text}</div>
@@ -161,7 +172,10 @@ export const ListeningGeneratorPanel: React.FC<{ embedded?: boolean }> = ({ embe
             </button>
             {showTranscript && <pre className="mt-2 whitespace-pre-wrap rounded-2xl bg-slate-950 p-3 text-xs text-slate-100">{data.transcript_kr}</pre>}
 
-            <button type="button" onClick={() => { setOpen(false); window.setTimeout(() => window.dispatchEvent(new CustomEvent('topik:open-content-bank')), 0); }} className="mt-4 w-full rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-extrabold text-emerald-700">Open Content Bank & Save Draft</button>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:load-generator-content', { detail: data }))} className="bg-slate-950 px-4 py-3 text-xs font-extrabold text-white">Review & Edit Draft</button>
+              <button type="button" onClick={() => { setData(null); setLogs([]); setError(null); }} className="border-2 border-rose-600 bg-transparent px-4 py-3 text-xs font-extrabold text-rose-700">Clear Result</button>
+            </div>
           </div>
         )}
       </div>

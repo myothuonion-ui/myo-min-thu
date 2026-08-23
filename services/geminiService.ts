@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { FlashcardContent, FlashcardType } from '../types';
+import { assertValidGeneratedContent } from './generationValidationService';
 
 // Models ordered with the user-verified latest flash-lite and flash models first
 const TEXT_MODELS = [
@@ -603,7 +604,7 @@ Output ONLY the final, corrected JSON.`;
        jsonResponse.image = imageData.base64;
     }
 
-    return jsonResponse as FlashcardContent;
+    return assertValidGeneratedContent(jsonResponse as FlashcardContent);
 
   } catch (error: any) {
     console.warn("API Error:", error);

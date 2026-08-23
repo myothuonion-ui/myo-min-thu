@@ -26,7 +26,8 @@ import {
     ListBulletIcon,
     PuzzlePieceIcon,
     ScaleIcon,
-    PaintBrushIcon
+    PaintBrushIcon,
+    TrashIcon
 } from '@heroicons/react/24/solid';
 
 const App: React.FC = () => {
@@ -67,6 +68,7 @@ const App: React.FC = () => {
 
   // Refs for CAPTURE
   const captureRef1 = useRef<HTMLDivElement>(null);
+  const generationRunRef = useRef(0);
 
   // --- EFFECT: Clear File on Mode Change ---
   useEffect(() => {
@@ -181,6 +183,7 @@ const App: React.FC = () => {
   // --- GENERATE LOGIC ---
   const handleGenerate = async () => {
     if (!input.trim() && !selectedFile && mode !== 'motivation') return;
+    const runId = ++generationRunRef.current;
     const providerSettings = getProviderSettings();
     
     setLoading(true);
@@ -214,6 +217,7 @@ const App: React.FC = () => {
           providerSettings.cloudflareAccountId,
           providerSettings.cloudflareApiToken,
           (log) => {
+              if (runId !== generationRunRef.current) return;
               setGenerationLogs(prev => {
                   const existing = prev.findIndex(l => l.step === log.step);
                   if (existing >= 0) {
@@ -225,6 +229,8 @@ const App: React.FC = () => {
               });
           }
       );
+
+      if (runId !== generationRunRef.current) return;
 
       // Inject Question Number
       if ((mode === 'line' || mode === 'explain_line' || mode === 'simple_line') && questionNumber.trim()) {
@@ -260,6 +266,7 @@ const App: React.FC = () => {
       setTimeout(() => window.scrollTo({ top: 360, behavior: 'smooth' }), 100);
 
     } catch (e: any) {
+      if (runId !== generationRunRef.current) return;
       console.warn(e);
       let msg = "";
       
@@ -295,8 +302,26 @@ const App: React.FC = () => {
 
       setError("Failed. " + msg);
     } finally {
-      setLoading(false);
+      if (runId === generationRunRef.current) setLoading(false);
     }
+  };
+
+  const cancelGeneration = () => {
+    generationRunRef.current += 1;
+    setLoading(false);
+    setGenerationLogs([]);
+    setError('Generation cancelled. Your input and attached image were kept.');
+  };
+
+  const clearGeneratedResult = () => {
+    generationRunRef.current += 1;
+    setLoading(false);
+    setData(null);
+    setExplanationDraft(null);
+    setOriginalDraft(null);
+    setGenerationLogs([]);
+    setError(null);
+    setFinalFit('checking');
   };
 
   // --- EXPLANATION FLOW: FINAL RENDER ---
@@ -505,12 +530,11 @@ const App: React.FC = () => {
 
             {/* GENERATE BTN */}
             <button 
-                onClick={handleGenerate}
-                disabled={loading}
+                onClick={loading ? cancelGeneration : handleGenerate}
                 className={`w-full py-4 rounded-2xl font-bold text-lg shadow-xl shadow-indigo-200 transition-all flex items-center justify-center gap-3
-                    ${loading ? 'bg-gray-100 text-gray-400 cursor-not-allowed' : 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white active:scale-95'}`}
+                    ${loading ? 'border-2 border-rose-600 bg-transparent text-rose-700' : 'bg-slate-950 text-white active:scale-95 hover:bg-[#e5523b] hover:text-slate-950'}`}
             >
-                {loading ? "Thinking..." : (
+                {loading ? "Cancel generation" : (
                     <>
                        <SparklesIcon className="w-6 h-6" />
                        {mode === 'explanation' || mode === 'explain_line' || mode === 'traditional' || mode === 'grammar' || mode === 'grammar_comparison' ? "Analyze & Draft" : "Generate Card"}
@@ -572,7 +596,7 @@ const App: React.FC = () => {
                 draft={explanationDraft}
                 original={originalDraft}
                 onChange={setExplanationDraft}
-                onCancel={() => setExplanationDraft(null)}
+                onCancel={clearGeneratedResult}
                 onFinalize={handleRenderFinalExplanation}
               />
             )}
@@ -606,6 +630,14 @@ const App: React.FC = () => {
                         >
                             <CloudArrowDownIcon className="w-5 h-5" />
                             Save Image
+                        </button>
+                        <button
+                            onClick={clearGeneratedResult}
+                            className="flex items-center justify-center gap-2 border-2 border-rose-600 bg-transparent px-4 py-4 font-bold text-rose-700 active:scale-95"
+                            aria-label="Clear generated card"
+                        >
+                            <TrashIcon className="h-5 w-5" />
+                            <span className="hidden sm:inline">Clear</span>
                         </button>
                     </div>
                 </div>
