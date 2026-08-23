@@ -5,7 +5,7 @@ import type { ListeningData } from '../types';
 import type { LogEntry } from '../services/geminiService';
 import { getProviderSettings } from '../services/appSettingsService';
 
-export const ListeningGeneratorPanel: React.FC = () => {
+export const ListeningGeneratorPanel: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const [open, setOpen] = useState(false);
   const [source, setSource] = useState('');
   const [file, setFile] = useState<File | null>(null);
@@ -14,6 +14,7 @@ export const ListeningGeneratorPanel: React.FC = () => {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [showTranscript, setShowTranscript] = useState(false);
+  const [speakerChoice, setSpeakerChoice] = useState<'auto' | 'single' | 'double'>('auto');
 
   useEffect(() => {
     const handleOpen = () => setOpen(true);
@@ -47,7 +48,12 @@ export const ListeningGeneratorPanel: React.FC = () => {
         imageData = { mimeType: file.type || 'image/png', base64: dataUrl.split(',')[1] || '' };
       }
 
-      const result = await generateListeningContent(source, imageData, settings.geminiApiKey, settings.glmApiKey, (entry) => {
+      const speakerInstruction = speakerChoice === 'single'
+        ? 'Required format: single speaker. Set speaker_mode to single and do not use speaker labels.'
+        : speakerChoice === 'double'
+          ? 'Required format: two-speaker dialogue. Set speaker_mode to double and label every turn Man: or Woman:.'
+          : 'Choose single or two speakers automatically based on the question.';
+      const result = await generateListeningContent(`${speakerInstruction}\n${source}`.trim(), imageData, settings.geminiApiKey, settings.glmApiKey, (entry) => {
         setLogs((previous) => {
           const index = previous.findIndex((item) => item.step === entry.step);
           if (index < 0) return [...previous, entry];
@@ -57,7 +63,7 @@ export const ListeningGeneratorPanel: React.FC = () => {
         });
       });
       setData(result);
-      window.dispatchEvent(new CustomEvent('topik:generated-content', { detail: result }));
+      window.dispatchEvent(new CustomEvent('topik:load-generator-content', { detail: result }));
     } catch (err: any) {
       setError(err?.message || 'Listening generation failed.');
     } finally {
@@ -65,26 +71,32 @@ export const ListeningGeneratorPanel: React.FC = () => {
     }
   };
 
-  if (!open) return null;
+  if (!open && !embedded) return null;
 
   return (
-    <div className="studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center overflow-hidden bg-slate-950/45 p-2 backdrop-blur-md sm:p-5" role="dialog" aria-modal="true" aria-label="Listening Generator" onMouseDown={(event) => { if (event.target === event.currentTarget && !loading) setOpen(false); }}>
-      <div className="studio-modal-panel max-h-[calc(100dvh-1rem)] w-full max-w-3xl overflow-y-auto rounded-[28px] border border-white/80 bg-white/95 p-4 shadow-[0_30px_100px_rgba(15,23,42,0.22)] backdrop-blur-2xl sm:max-h-[calc(100dvh-2.5rem)] sm:p-5">
+    <div className={embedded ? 'studio-workspace-page' : 'studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center overflow-hidden bg-slate-950/45 p-2 backdrop-blur-md sm:p-5'} role={embedded ? 'region' : 'dialog'} aria-modal={embedded ? undefined : true} aria-label="Listening Generator" onMouseDown={(event) => { if (!embedded && event.target === event.currentTarget && !loading) setOpen(false); }}>
+      <div className={embedded ? 'studio-workspace-panel w-full max-w-5xl overflow-hidden rounded-[28px] border border-white/80 bg-white/95 p-4 sm:p-6' : 'studio-modal-panel max-h-[calc(100dvh-1rem)] w-full max-w-3xl overflow-y-auto rounded-[28px] border border-white/80 bg-white/95 p-4 shadow-[0_30px_100px_rgba(15,23,42,0.22)] backdrop-blur-2xl sm:max-h-[calc(100dvh-2.5rem)] sm:p-5'}>
         <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 pb-4">
           <div>
-            <div className="flex items-center gap-2 text-xl font-black text-slate-950"><SpeakerWaveIcon className="h-6 w-6 text-violet-600" /> EPS-TOPIK Listening Studio</div>
+            <div className="flex items-center gap-2 text-xl font-black text-slate-950"><SpeakerWaveIcon className="h-6 w-6 text-violet-600" /> MT EPS TOPIK Listening</div>
             <div className="mt-1 text-xs font-semibold text-slate-500">GLM/Gemini generation → independent QA → Gemini TTS</div>
           </div>
-          <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600 transition hover:bg-slate-200">
+          {!embedded && <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600 transition hover:bg-slate-200">
             <XMarkIcon className="h-5 w-5" />
-          </button>
+          </button>}
+        </div>
+
+        <div className="mt-4 grid grid-cols-3 gap-2 rounded-2xl bg-slate-100 p-1.5">
+          {(['auto', 'single', 'double'] as const).map((choice) => (
+            <button key={choice} type="button" onClick={() => setSpeakerChoice(choice)} className={`rounded-xl px-2 py-2.5 text-xs font-extrabold capitalize ${speakerChoice === choice ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}>{choice === 'double' ? 'Two speakers' : choice}</button>
+          ))}
         </div>
 
         <textarea
           value={source}
           onChange={(event) => setSource(event.target.value)}
           rows={6}
-          placeholder="Paste chapter/textbook concept, dialogue idea, vocabulary, or instruction here..."
+          placeholder="Optional: add a chapter, topic, vocabulary, dialogue idea, or instruction. Leave blank for Full Auto."
           className="mt-4 w-full rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm font-semibold text-slate-700 outline-none focus:border-violet-500"
         />
 
@@ -98,10 +110,10 @@ export const ListeningGeneratorPanel: React.FC = () => {
           <button
             type="button"
             onClick={generate}
-            disabled={loading || (!source.trim() && !file)}
+            disabled={loading}
             className="ml-auto rounded-2xl bg-gradient-to-r from-violet-700 via-indigo-600 to-cyan-600 px-5 py-3 text-sm font-extrabold text-white shadow-lg shadow-violet-600/10 transition hover:-translate-y-0.5 disabled:translate-y-0 disabled:bg-slate-300"
           >
-            {loading ? 'Generating…' : 'Generate Listening'}
+            {loading ? 'Generating…' : source.trim() || file ? 'Generate Listening' : 'Full Auto Listening'}
           </button>
         </div>
 

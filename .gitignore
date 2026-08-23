@@ -13,8 +13,11 @@ dist-ssr
 *.local
 artifacts/
 release/
+tmp/
+supabase/.temp/
 android/.gradle/
 android/app/build/
+android/app/src/main/assets/web/
 
 # Environment secrets
 .env

@@ -12,6 +12,13 @@ export type WatermarkSettings = {
   radius: number;
 };
 
+export type ListeningVoiceSettings = {
+  singleVoice: string;
+  manVoice: string;
+  womanVoice: string;
+  direction: string;
+};
+
 const STORAGE_KEYS = {
   geminiApiKey: 'user_gemini_api_key',
   glmApiKey: 'user_glm_api_key',
@@ -19,6 +26,7 @@ const STORAGE_KEYS = {
   cloudflareApiToken: 'user_cf_api_token',
   watermarkLogo: 'global_watermark_logo',
   watermarkSettings: 'global_watermark_settings',
+  listeningVoiceSettings: 'listening_voice_settings',
 } as const;
 
 export const APP_SETTINGS_CHANGED_EVENT = 'topik:settings-updated';
@@ -27,6 +35,13 @@ const defaultWatermark = {
   opacity: 0.2,
   scale: 1,
   radius: 50,
+};
+
+const defaultListeningVoices: ListeningVoiceSettings = {
+  singleVoice: 'Kore',
+  manVoice: 'Charon',
+  womanVoice: 'Kore',
+  direction: 'Clear, natural Korean EPS-TOPIK test voice at a normal pace.',
 };
 
 function clamp(value: unknown, minimum: number, maximum: number, fallback: number) {
@@ -73,6 +88,30 @@ export function saveWatermarkSettings(settings: WatermarkSettings) {
     opacity: clamp(settings.opacity, 0.1, 1, defaultWatermark.opacity),
     scale: clamp(settings.scale, 0.5, 2, defaultWatermark.scale),
     radius: clamp(settings.radius, 0, 50, defaultWatermark.radius),
+  }));
+  notifyAppSettingsChanged();
+}
+
+export function getListeningVoiceSettings(): ListeningVoiceSettings {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.listeningVoiceSettings) || '{}');
+    return {
+      singleVoice: String(saved.singleVoice || defaultListeningVoices.singleVoice),
+      manVoice: String(saved.manVoice || defaultListeningVoices.manVoice),
+      womanVoice: String(saved.womanVoice || defaultListeningVoices.womanVoice),
+      direction: String(saved.direction || defaultListeningVoices.direction).slice(0, 300),
+    };
+  } catch {
+    return { ...defaultListeningVoices };
+  }
+}
+
+export function saveListeningVoiceSettings(settings: ListeningVoiceSettings) {
+  localStorage.setItem(STORAGE_KEYS.listeningVoiceSettings, JSON.stringify({
+    singleVoice: settings.singleVoice,
+    manVoice: settings.manVoice,
+    womanVoice: settings.womanVoice,
+    direction: settings.direction.trim().slice(0, 300) || defaultListeningVoices.direction,
   }));
   notifyAppSettingsChanged();
 }

@@ -18,15 +18,29 @@ import { CardListening } from './CardListening';
 interface Props {
   data: FlashcardContent;
   page?: number;
+  broadcast?: boolean;
 }
 
-export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page }, ref) => {
+export function getFlashcardDimensions(type: FlashcardContent['type']) {
+  let width = 1640;
+  let height = 1900;
+  if (type === 'vocab') height = 2048;
+  else if (type === 'multi_meaning' || type === 'grammar') height = 2100;
+  else if (type === 'explanation') height = 2300;
+  else if (type === 'explain_line') { width = 1080; height = 1600; }
+  else if (type === 'line') height = 1450;
+  else if (type === 'traditional' || type === 'grammar_comparison' || type === 'listening') height = 2048;
+  else if (type === 'simple_line' || type === 'quiz_word' || type === 'image_enhance') { width = 1920; height = 1080; }
+  return { width, height };
+}
+
+export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page, broadcast = true }, ref) => {
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
   const innerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-      window.dispatchEvent(new CustomEvent<FlashcardContent>('topik:generated-content', { detail: data }));
-  }, [data]);
+      if (broadcast) window.dispatchEvent(new CustomEvent<FlashcardContent>('topik:generated-content', { detail: data }));
+  }, [broadcast, data]);
 
   useLayoutEffect(() => {
       setMeasuredHeight(null);
@@ -41,35 +55,7 @@ export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page }
       setMeasuredHeight(null);
   }, [data]);
 
-  let width = 1640;
-  let height = 1900;
-
-  if (data.type === 'vocab') {
-      height = 2048;
-  } else if (data.type === 'multi_meaning') {
-      height = 2100;
-  } else if (data.type === 'grammar') {
-      height = 2100;
-  } else if (data.type === 'motivation') {
-      height = 1900;
-  } else if (data.type === 'explanation') {
-      height = 2300;
-  } else if (data.type === 'explain_line') {
-      width = 1080;
-      height = 1600;
-  } else if (data.type === 'line') {
-      height = 1450;
-  } else if (data.type === 'traditional') {
-      height = 2048;
-  } else if (data.type === 'simple_line' || data.type === 'quiz_word' || data.type === 'image_enhance') {
-      width = 1920;
-      height = 1080;
-  } else if (data.type === 'grammar_comparison') {
-      height = 2048;
-  } else if (data.type === 'listening') {
-      width = 1640;
-      height = 2048;
-  }
+  const { width, height } = getFlashcardDimensions(data.type);
 
   let bgStyle = '#ffffff';
   switch(data.type) {
@@ -114,6 +100,7 @@ export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page }
   return (
     <div
       ref={ref}
+      data-card-root="true"
       id={`capture-target-${page || 1}`}
       className={`bg-white text-gray-800 relative shadow-2xl overflow-hidden box-border flex flex-col shrink-0 ${data.type === 'reading' ? 'min-h-[1900px]' : ''}`}
       style={{
@@ -142,7 +129,7 @@ export const FlashcardCanvas = forwardRef<HTMLDivElement, Props>(({ data, page }
           </div>
       )}
 
-      <div ref={innerRef} className="w-full h-full flex flex-col">
+      <div ref={innerRef} data-card-content="true" className="w-full h-full flex flex-col">
           {renderCard()}
       </div>
     </div>

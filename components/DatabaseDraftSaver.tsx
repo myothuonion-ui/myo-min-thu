@@ -5,7 +5,7 @@ import { getContentBankStatus, saveGeneratedDraft, ContentBankStatus } from '../
 
 const chapterNumbers = Array.from({ length: 60 }, (_, index) => index + 1);
 
-export const DatabaseDraftSaver: React.FC = () => {
+export const DatabaseDraftSaver: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const [content, setContent] = useState<FlashcardContent | null>(null);
   const [chapter, setChapter] = useState<string>('');
   const [status, setStatus] = useState<ContentBankStatus | null>(null);
@@ -74,13 +74,13 @@ export const DatabaseDraftSaver: React.FC = () => {
     }
   };
 
-  if (!isOpen) return null;
+  if (!isOpen && !embedded) return null;
 
   const isDatabaseSource = Boolean(content && (content as any).source_mode === 'database');
 
   return (
-    <div className="studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 p-2 backdrop-blur-sm sm:p-5" role="dialog" aria-modal="true" aria-label="Content Bank" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsOpen(false); }}>
-      <section className="studio-modal-panel max-h-[calc(100dvh-1rem)] w-full max-w-2xl overflow-y-auto rounded-[26px] border border-white/80 bg-white/95 shadow-[0_30px_100px_rgba(15,23,42,0.24)] backdrop-blur-2xl sm:max-h-[calc(100dvh-2.5rem)]">
+    <div className={embedded ? 'studio-workspace-page' : 'studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 p-2 backdrop-blur-sm sm:p-5'} role={embedded ? 'region' : 'dialog'} aria-modal={embedded ? undefined : true} aria-label="Content Bank" onMouseDown={(event) => { if (!embedded && event.target === event.currentTarget) setIsOpen(false); }}>
+      <section className={embedded ? 'studio-workspace-panel w-full max-w-4xl overflow-hidden rounded-[26px] border border-white/80 bg-white/95' : 'studio-modal-panel max-h-[calc(100dvh-1rem)] w-full max-w-2xl overflow-y-auto rounded-[26px] border border-white/80 bg-white/95 shadow-[0_30px_100px_rgba(15,23,42,0.24)] backdrop-blur-2xl sm:max-h-[calc(100dvh-2.5rem)]'}>
         <div className="sticky top-0 z-10 border-b border-slate-200/80 bg-white/85 px-5 py-4 backdrop-blur-xl">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -92,7 +92,7 @@ export const DatabaseDraftSaver: React.FC = () => {
                 <div className="text-xs font-semibold text-slate-500">Review metadata and save generated drafts</div>
               </div>
             </div>
-            <button onClick={() => setIsOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600 transition hover:bg-slate-200"><XMarkIcon className="h-5 w-5" /></button>
+            {!embedded && <button onClick={() => setIsOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600 transition hover:bg-slate-200"><XMarkIcon className="h-5 w-5" /></button>}
           </div>
         </div>
 
@@ -124,7 +124,7 @@ export const DatabaseDraftSaver: React.FC = () => {
             <div className="rounded-2xl border border-cyan-100 bg-cyan-50/80 p-4">
               <div className="text-[10px] font-black uppercase tracking-[0.18em] text-cyan-600">Database Source</div>
               <div className="mt-1 text-sm font-extrabold text-cyan-950">Chapter {(content as any).source_chapter}</div>
-              <div className="mt-1 text-xs font-semibold text-cyan-800">{(content as any).source_knowledge_count || 0} trusted knowledge atoms used</div>
+              <div className="mt-1 text-xs font-semibold text-cyan-800">{(content as any).source_textbook_page_count || 0} official pages · {(content as any).source_knowledge_count || 0} supplementary atoms used</div>
             </div>
           )}
 

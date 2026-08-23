@@ -7,6 +7,7 @@ import {
   KeyIcon,
   PhotoIcon,
   UserCircleIcon,
+  SpeakerWaveIcon,
   XMarkIcon,
 } from '@heroicons/react/24/solid';
 import { getContentBankStatus, type ContentBankStatus } from '../services/contentBankService';
@@ -21,6 +22,9 @@ import {
   getWatermarkSettings,
   saveProviderSettings,
   saveWatermarkSettings,
+  getListeningVoiceSettings,
+  saveListeningVoiceSettings,
+  type ListeningVoiceSettings,
   type WatermarkSettings,
 } from '../services/appSettingsService';
 
@@ -30,9 +34,15 @@ const defaultWatermarkSettings: Omit<WatermarkSettings, 'logo'> = {
   radius: 50,
 };
 
-export const AppSettingsPanel: React.FC = () => {
+const ttsVoices = [
+  ['Kore', 'Firm'], ['Charon', 'Informative'], ['Puck', 'Upbeat'], ['Zephyr', 'Bright'],
+  ['Leda', 'Youthful'], ['Aoede', 'Breezy'], ['Iapetus', 'Clear'], ['Algieba', 'Smooth'],
+  ['Gacrux', 'Mature'], ['Achird', 'Friendly'], ['Vindemiatrix', 'Gentle'], ['Sulafat', 'Warm'],
+] as const;
+
+export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const [open, setOpen] = useState(false);
-  const [section, setSection] = useState<'account' | 'api' | 'watermark'>('account');
+  const [section, setSection] = useState<'account' | 'api' | 'audio' | 'watermark'>('account');
   const [status, setStatus] = useState<ContentBankStatus | null>(null);
   const [email, setEmail] = useState(getCachedAdminEmail() || '');
   const [password, setPassword] = useState('');
@@ -50,6 +60,7 @@ export const AppSettingsPanel: React.FC = () => {
   const [logo, setLogo] = useState<string | null>(null);
   const [watermark, setWatermark] = useState<Omit<WatermarkSettings, 'logo'>>(defaultWatermarkSettings);
   const logoInputRef = useRef<HTMLInputElement>(null);
+  const [listeningVoices, setListeningVoices] = useState<ListeningVoiceSettings>(getListeningVoiceSettings());
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -70,6 +81,7 @@ export const AppSettingsPanel: React.FC = () => {
     setCfToken(provider.cloudflareApiToken);
     setLogo(savedWatermark.logo);
     setWatermark({ opacity: savedWatermark.opacity, scale: savedWatermark.scale, radius: savedWatermark.radius });
+    setListeningVoices(getListeningVoiceSettings());
   }, []);
 
   useEffect(() => {
@@ -78,7 +90,7 @@ export const AppSettingsPanel: React.FC = () => {
 
     const openSettings = (event: Event) => {
       const requested = (event as CustomEvent<string>).detail;
-      if (requested === 'api' || requested === 'watermark' || requested === 'account') setSection(requested);
+      if (requested === 'api' || requested === 'audio' || requested === 'watermark' || requested === 'account') setSection(requested);
       else setSection('account');
       loadLocalSettings();
       refreshStatus();
@@ -108,6 +120,11 @@ export const AppSettingsPanel: React.FC = () => {
   const saveWatermark = () => {
     saveWatermarkSettings({ logo, ...watermark });
     setMessage('Watermark settings saved.');
+  };
+
+  const saveAudio = () => {
+    saveListeningVoiceSettings(listeningVoices);
+    setMessage('Listening voice settings saved.');
   };
 
   const handleLogo = (file?: File | null) => {
@@ -183,24 +200,25 @@ export const AppSettingsPanel: React.FC = () => {
         <Cog6ToothIcon className="h-6 w-6" />
       </button>
 
-      {open && (
-        <div className="studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-sm sm:p-6" role="dialog" aria-modal="true" aria-label="Settings" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
-          <div className="studio-modal-panel max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl overflow-y-auto rounded-[26px] border border-white/80 bg-white shadow-[0_30px_100px_rgba(15,23,42,0.28)] sm:max-h-[calc(100dvh-3rem)]">
+      {(open || embedded) && (
+        <div className={embedded ? 'studio-workspace-page' : 'studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 p-3 backdrop-blur-sm sm:p-6'} role={embedded ? 'region' : 'dialog'} aria-modal={embedded ? undefined : true} aria-label="Settings" onMouseDown={(event) => { if (!embedded && event.target === event.currentTarget) setOpen(false); }}>
+          <div className={embedded ? 'studio-workspace-panel w-full max-w-4xl overflow-hidden rounded-[26px] border border-white/80 bg-white' : 'studio-modal-panel max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl overflow-y-auto rounded-[26px] border border-white/80 bg-white shadow-[0_30px_100px_rgba(15,23,42,0.28)] sm:max-h-[calc(100dvh-3rem)]'}>
             <div className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 px-5 py-4 backdrop-blur">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="text-xl font-black text-slate-900">Settings</div>
-                  <div className="text-xs font-semibold text-slate-500">Account, API keys and watermark</div>
+                  <div className="text-xs font-semibold text-slate-500">Account, API keys, listening voices and watermark</div>
                 </div>
-                <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600">
+                {!embedded && <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600">
                   <XMarkIcon className="h-5 w-5" />
-                </button>
+                </button>}
               </div>
 
-              <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-slate-100 p-1">
+              <div className="mt-4 grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1 sm:gap-2">
                 {([
                   ['account', 'Account', UserCircleIcon],
                   ['api', 'API Keys', KeyIcon],
+                  ['audio', 'Voices', SpeakerWaveIcon],
                   ['watermark', 'Watermark', PhotoIcon],
                 ] as const).map(([id, label, Icon]) => (
                   <button
@@ -287,6 +305,32 @@ export const AppSettingsPanel: React.FC = () => {
                   <RangeRow label="Roundness" value={watermark.radius} min={0} max={50} step={1} display={`${Math.round(watermark.radius * 2)}%`} onChange={(value) => setWatermark((w) => ({ ...w, radius: value }))} />
 
                   <button type="button" onClick={saveWatermark} className="mt-4 w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-extrabold text-white">Save Watermark</button>
+                </div>
+              )}
+
+              {section === 'audio' && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-violet-100 bg-violet-50 p-4 text-xs font-semibold leading-relaxed text-violet-900">
+                    Single-speaker questions use one voice. Two-speaker dialogues map every <b>Man:</b> and <b>Woman:</b> turn to separate voices.
+                  </div>
+                  {([
+                    ['singleVoice', 'Single speaker voice'],
+                    ['manVoice', 'Man voice'],
+                    ['womanVoice', 'Woman voice'],
+                  ] as const).map(([key, label]) => (
+                    <label key={key} className="block">
+                      <span className="mb-1 block text-xs font-extrabold text-slate-600">{label}</span>
+                      <select value={listeningVoices[key]} onChange={(event) => setListeningVoices((current) => ({ ...current, [key]: event.target.value }))} className={inputClass}>
+                        {ttsVoices.map(([name, style]) => <option key={name} value={name}>{name} — {style}</option>)}
+                      </select>
+                    </label>
+                  ))}
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-extrabold text-slate-600">Voice direction</span>
+                    <textarea rows={3} maxLength={300} value={listeningVoices.direction} onChange={(event) => setListeningVoices((current) => ({ ...current, direction: event.target.value }))} className={inputClass} placeholder="Example: Calm, clear Korean exam voice at a slightly slow pace." />
+                  </label>
+                  <button type="button" onClick={saveAudio} className="w-full rounded-xl bg-violet-600 px-4 py-3 text-sm font-extrabold text-white">Save Listening Voices</button>
+                  <div className="rounded-xl bg-amber-50 p-3 text-xs font-semibold leading-relaxed text-amber-800">Voice choices are free to configure. Audio generation still uses the Gemini API quota; it is not an unlimited cloud TTS service.</div>
                 </div>
               )}
 

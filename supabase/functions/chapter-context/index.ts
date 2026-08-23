@@ -153,11 +153,19 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true, authorized: true, chapter: chapterRow, skill, questions, count: questions.length });
     }
 
-    // Only verified/active knowledge is trusted for automatic generation.
+    // The official textbook text is stored separately from generated questions and
+    // user-imported knowledge. Only pages explicitly approved for generation are
+    // sent to the model (Chapter 33 contains one officially deleted page).
+    const textbookPages = await adminRest(
+      `chapter_textbook_pages?select=document_id,chapter_number,page_in_chapter,printed_page_number,section_type,content_text,text_char_count,hangul_char_count,extraction_method,source_asset_url,source_asset_sha256,metadata&chapter_number=eq.${chapter}&is_generation_context=eq.true&order=page_in_chapter.asc&limit=20`
+    );
+
+    // Verified/active compact atoms remain useful supplements to the full source.
     const items = await adminRest(
       `chapter_knowledge_items?select=id,knowledge_type,canonical_key,label_ko,label_mm,content_ko,content_mm,examples,attributes,tags,difficulty,priority,verification_status,status&chapter_number=eq.${chapter}&status=in.(verified,active)&order=priority.asc,knowledge_type.asc&limit=250`
     );
 
+    const safePages = Array.isArray(textbookPages) ? textbookPages : [];
     const safeItems = Array.isArray(items) ? items : [];
     const typeCounts = safeItems.reduce((acc: Record<string, number>, item: any) => {
       const key = String(item.knowledge_type || 'other');
@@ -172,12 +180,25 @@ Deno.serve(async (req: Request) => {
       return `${index + 1}. [${item.knowledge_type}] ${title}${body ? ` — ${body}` : ''}${examples}`;
     });
 
+    const textbookSections = safePages.reduce((acc: Record<string, number>, page: any) => {
+      const key = String(page.section_type || 'other');
+      acc[key] = (acc[key] || 0) + 1;
+      return acc;
+    }, {});
+    const textbookCharacterCount = safePages.reduce((total: number, page: any) => total + Number(page.text_char_count || 0), 0);
+    const textbookLines = safePages.map((page: any) => [
+      `--- OFFICIAL TEXTBOOK PAGE ${page.page_in_chapter}/10 | ${page.section_type} | printed p.${page.printed_page_number} ---`,
+      String(page.content_text || ''),
+    ].join('\n'));
+
     const generationContext = [
-      `EPS-TOPIK DATABASE SOURCE`,
+      `EPS-TOPIK OFFICIAL TEXTBOOK SOURCE`,
       `Chapter ${chapter}: ${chapterRow.title_ko}${chapterRow.title_mm ? ` / ${chapterRow.title_mm}` : ''}`,
       `Book: ${chapterRow.book}`,
       `Requested skill: ${skill}`,
-      `Use ONLY the trusted knowledge atoms below as factual/source context. Create an original practice item; do not copy long source passages verbatim.`,
+      `Use the complete official chapter text below as the primary factual context. Create an original practice item; never reproduce a long textbook passage verbatim.`,
+      ...textbookLines,
+      `--- VERIFIED SUPPLEMENTARY KNOWLEDGE ---`,
       ...contextLines,
     ].join('\n');
 
@@ -186,12 +207,17 @@ Deno.serve(async (req: Request) => {
       authorized: true,
       chapter: chapterRow,
       skill,
+      textbookPageCount: safePages.length,
+      textbookCharacterCount,
+      textbookSections,
+      textbookPages: safePages,
+      hasFullText: safePages.length >= (chapter === 33 ? 9 : 10),
       knowledgeCount: safeItems.length,
       typeCounts,
       items: safeItems,
       generationContext,
-      ready: safeItems.length > 0,
-      warning: safeItems.length === 0 ? 'No verified/active knowledge has been imported for this chapter yet.' : null,
+      ready: safePages.length > 0 || safeItems.length > 0,
+      warning: safePages.length === 0 && safeItems.length === 0 ? 'No official textbook text or verified knowledge is available for this chapter.' : null,
     });
   } catch (error: any) {
     console.error('chapter-context error', error);
