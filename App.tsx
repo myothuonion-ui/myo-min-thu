@@ -2,12 +2,13 @@
 import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import html2canvas from 'html2canvas';
 import { FlashcardCanvas } from './components/FlashcardCanvas';
+import { UnifiedCardEditor } from './components/UnifiedCardEditor';
+import { CardFitGuard, type CardFitState } from './components/CardFitGuard';
 import { generateFlashcardContent, LogEntry } from './services/geminiService';
 import { getProviderSettings, getWatermarkSettings } from './services/appSettingsService';
-import { FlashcardContent, FlashcardType, ExplanationData, ExplainLineData, QuestionData, GrammarData, TraditionalData, GrammarComparisonData } from './types';
+import { FlashcardContent, FlashcardType } from './types';
 import { 
     CloudArrowDownIcon,
-    ArrowPathIcon, 
     SparklesIcon, 
     ExclamationTriangleIcon, 
     PaperClipIcon, 
@@ -25,8 +26,6 @@ import {
     ListBulletIcon,
     PuzzlePieceIcon,
     ScaleIcon,
-    TrashIcon,
-    PlusIcon,
     PaintBrushIcon
 } from '@heroicons/react/24/solid';
 
@@ -44,7 +43,9 @@ const App: React.FC = () => {
   const [data, setData] = useState<FlashcardContent | null>(null);
   
   // Explanation Draft State (for Review Mode) - Supports Explanation, Explain Line, Grammar, Traditional, and Grammar Comparison
-  const [explanationDraft, setExplanationDraft] = useState<ExplanationData | ExplainLineData | GrammarData | TraditionalData | GrammarComparisonData | null>(null);
+  const [explanationDraft, setExplanationDraft] = useState<FlashcardContent | null>(null);
+  const [originalDraft, setOriginalDraft] = useState<FlashcardContent | null>(null);
+  const [finalFit, setFinalFit] = useState<CardFitState>('checking');
 
   const [error, setError] = useState<string | null>(null);
   
@@ -59,10 +60,6 @@ const App: React.FC = () => {
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   
-  // Ref for Traditional Image Replacement in Draft
-  const draftImageInputRef = useRef<HTMLInputElement>(null);
-  const draftLogoInputRef = useRef<HTMLInputElement>(null); // New ref for logo
-
   // Dynamic Scale State
   const [scale, setScale] = useState(0.2);
   const previewContainerRef = useRef<HTMLDivElement>(null);
@@ -84,8 +81,9 @@ const App: React.FC = () => {
       const content = (event as CustomEvent<FlashcardContent>).detail;
       if (!content?.type) return;
       setMode(content.type);
-      setData(content);
-      setExplanationDraft(null);
+      setData(null);
+      setOriginalDraft(JSON.parse(JSON.stringify(content)));
+      setExplanationDraft(JSON.parse(JSON.stringify(content)));
       setIsMenuOpen(false);
       setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }), 100);
     };
@@ -174,40 +172,6 @@ const App: React.FC = () => {
     }
   };
   
-  // Handler for replacing image in Traditional Draft
-  const handleDraftImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (e.target.files && e.target.files[0] && explanationDraft?.type === 'traditional') {
-          const file = e.target.files[0];
-          const reader = new FileReader();
-          reader.onloadend = () => {
-              const base64 = (reader.result as string).split(',')[1];
-              setExplanationDraft({
-                  ...explanationDraft,
-                  image: base64,
-                  image_settings: { x: 50, y: 50, scale: 1 } // Reset settings on new image
-              } as TraditionalData);
-          };
-          reader.readAsDataURL(file);
-      }
-  };
-
-  // Handler for Logo Upload in Traditional Draft
-  const handleDraftLogoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (e.target.files && e.target.files[0] && explanationDraft) {
-          const file = e.target.files[0];
-          const reader = new FileReader();
-          reader.onloadend = () => {
-              const base64 = (reader.result as string).split(',')[1];
-              setExplanationDraft({
-                  ...explanationDraft,
-                  logo: base64,
-                  logo_settings: { opacity: 0.2, scale: 1, radius: 50 } // Default to watermark style
-              } as any);
-          };
-          reader.readAsDataURL(file);
-      }
-  };
-
   const clearFile = () => {
     setSelectedFile(null);
     setImagePreview(null);
@@ -224,6 +188,7 @@ const App: React.FC = () => {
     setError(null);
     setData(null);
     setExplanationDraft(null);
+    setOriginalDraft(null);
 
     // Close menu if open
     setIsMenuOpen(false);
@@ -287,22 +252,12 @@ const App: React.FC = () => {
           (result as any).image_settings = { x: 50, y: 50, scale: 1 };
       }
 
-      // INTERCEPT LOGIC: Check for Grammar, Explain Line, Traditional, AND Grammar Comparison
-      // ADDED 'grammar' back to intercept list
-      if (mode === 'grammar' || mode === 'explain_line' || mode === 'traditional' || mode === 'grammar_comparison') {
-          // Show draft for editing first
-          setExplanationDraft(result as any);
-          // Scroll to draft editor
-          setTimeout(() => window.scrollTo({ top: 400, behavior: 'smooth' }), 100);
-      } else {
-          // DIRECT: Show Card
-          setData(result);
-          if (mode === 'motivation') {
-             // Add quote to history
-             setMotivationHistory(prev => [...prev, (result as any).korean_quote]);
-          }
-          setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }), 100);
-      }
+      // Every source now enters the same editable working-copy flow. This keeps
+      // official source records immutable while allowing the resulting card text
+      // to be corrected before rendering.
+      setOriginalDraft(JSON.parse(JSON.stringify(result)));
+      setExplanationDraft(JSON.parse(JSON.stringify(result)));
+      setTimeout(() => window.scrollTo({ top: 360, behavior: 'smooth' }), 100);
 
     } catch (e: any) {
       console.warn(e);
@@ -352,6 +307,9 @@ const App: React.FC = () => {
                (explanationDraft as any).question_number = questionNumber.trim();
           }
           setData(explanationDraft);
+          if (explanationDraft.type === 'motivation') {
+              setMotivationHistory(prev => [...prev, (explanationDraft as any).korean_quote]);
+          }
           setExplanationDraft(null); // Clear draft, show final
           setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }), 100);
       }
@@ -360,6 +318,10 @@ const App: React.FC = () => {
   // --- DOWNLOAD LOGIC ---
   const handleDownload = async (targetRef: React.RefObject<HTMLDivElement | null>) => {
     if (!targetRef.current) return;
+    if (finalFit === 'overflow' || finalFit === 'checking') {
+      alert(finalFit === 'overflow' ? 'Some text is outside the card. Edit and shorten it before saving.' : 'Please wait for the card fit check to finish.');
+      return;
+    }
     try {
       // Determine explicit background color
       let captureBg = null;
@@ -395,7 +357,7 @@ const App: React.FC = () => {
       });
       
       const link = document.createElement('a');
-      link.download = `topik-card-${mode}-${Date.now()}.${fileExt}`;
+      link.download = `mt-eps-topik-card-${mode}-${Date.now()}.${fileExt}`;
       // Use lower quality 0.7 for JPEG to guarantee small size
       link.href = canvas.toDataURL(fileType, 0.7);
       link.click();
@@ -462,6 +424,7 @@ const App: React.FC = () => {
                     setIsMenuOpen(false);
                     setData(null);
                     setExplanationDraft(null);
+                    setOriginalDraft(null);
                   }}
                   className={`flex min-h-24 items-center gap-3 rounded-2xl border p-4 text-left transition ${mode === item.id ? 'border-indigo-300 bg-gradient-to-br from-indigo-50 to-violet-50 text-indigo-800 shadow-sm' : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-200 hover:bg-slate-50'}`}
                 >
@@ -487,7 +450,7 @@ const App: React.FC = () => {
       )}
 
       {/* 3. MAIN CONTENT */}
-      <div className="max-w-md mx-auto px-4 py-6 flex flex-col gap-6">
+      <div className="mx-auto flex max-w-5xl flex-col gap-6 px-3 py-5 sm:px-5 sm:py-7">
 
             {/* INPUT SECTION */}
             <div className="flex flex-col gap-3">
@@ -604,170 +567,20 @@ const App: React.FC = () => {
             )}
             
             {/* --- EXPLANATION / DRAFT EDITOR --- */}
-            {explanationDraft && (
-                <div className="w-full bg-white rounded-2xl shadow-xl p-6 border-2 border-indigo-100 mt-4 animate-in fade-in slide-in-from-bottom-4">
-                     <div className="flex justify-between items-center mb-6">
-                         <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
-                             <PencilSquareIcon className="w-6 h-6 text-indigo-600" />
-                             Review & Edit
-                         </h2>
-                         <button onClick={() => setExplanationDraft(null)} className="p-2 hover:bg-slate-100 rounded-full text-slate-400 hover:text-slate-600 transition-colors">
-                             <XMarkIcon className="w-6 h-6" />
-                         </button>
-                     </div>
-
-                     {/* DYNAMIC FORM FIELDS */}
-                     <div className="flex flex-col gap-5 mb-8">
-                        
-                        {/* Title / Pattern */}
-                        <div>
-                            <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Title / Pattern</label>
-                            <input 
-                                className="w-full p-3 bg-slate-50 border border-slate-200 rounded-lg font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none"
-                                value={(explanationDraft as any).pattern || (explanationDraft as any).title || (explanationDraft as any).grammar1 || ""}
-                                onChange={(e) => {
-                                    const key = explanationDraft.type === 'grammar' ? 'pattern' : explanationDraft.type === 'grammar_comparison' ? 'grammar1' : 'title';
-                                    setExplanationDraft({ ...explanationDraft, [key]: e.target.value } as any);
-                                }}
-                            />
-                        </div>
-
-                         {/* Traditional Image Swap */}
-                         {explanationDraft.type === 'traditional' && (
-                             <div className="p-4 border-2 border-dashed border-slate-300 rounded-xl bg-slate-50">
-                                 <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Change Image</label>
-                                 <input type="file" onChange={handleDraftImageChange} accept="image/*" className="w-full text-sm text-slate-600 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100"/>
-                             </div>
-                         )}
-
-                         {/* Structure Input (Grammar Only) */}
-                         {explanationDraft.type === 'grammar' && (
-                             <div>
-                                 <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Structure</label>
-                                 <input 
-                                     className="w-full p-3 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none"
-                                     value={(explanationDraft as any).structure || ""}
-                                     onChange={(e) => {
-                                          setExplanationDraft({ ...explanationDraft, structure: e.target.value } as any);
-                                     }}
-                                 />
-                             </div>
-                         )}
-
-                         {/* Content / Meaning / Usage */}
-                         <div>
-                             <label className="block text-xs font-bold text-slate-500 uppercase mb-1">
-                                {explanationDraft.type === 'grammar' ? 'Definition / Meaning' : 'Content'}
-                             </label>
-                             <textarea 
-                                 rows={3}
-                                 className="w-full p-3 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none"
-                                 value={(explanationDraft as any).meaning_mm || (explanationDraft as any).korean_passage || (explanationDraft as any).context_mm || ""}
-                                 onChange={(e) => {
-                                      const key = explanationDraft.type === 'grammar' ? 'meaning_mm' : explanationDraft.type === 'traditional' ? 'korean_passage' : 'context_mm';
-                                      setExplanationDraft({ ...explanationDraft, [key]: e.target.value } as any);
-                                 }}
-                             />
-                         </div>
-
-                         {/* Usage Explanation (Grammar Only) */}
-                         {explanationDraft.type === 'grammar' && (
-                             <div>
-                                 <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Usage Explanation</label>
-                                 <textarea 
-                                     rows={4}
-                                     className="w-full p-3 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none"
-                                     value={(explanationDraft as any).usage_mm || ""}
-                                     onChange={(e) => {
-                                          setExplanationDraft({ ...explanationDraft, usage_mm: e.target.value } as any);
-                                     }}
-                                 />
-                             </div>
-                         )}
-
-                         {/* Examples Editor (Grammar Only) */}
-                         {explanationDraft.type === 'grammar' && (explanationDraft as any).examples && (
-                             <div className="space-y-3">
-                                <label className="block text-xs font-bold text-slate-500 uppercase">Examples</label>
-                                <div className="flex flex-col gap-4">
-                                    {((explanationDraft as any).examples || []).map((ex: any, idx: number) => (
-                                        <div key={idx} className="p-4 bg-slate-50 rounded-xl border border-slate-200 relative group">
-                                            <div className="absolute -left-2 -top-2 w-6 h-6 bg-slate-800 text-white rounded-full flex items-center justify-center text-xs font-bold shadow-sm">
-                                                {idx + 1}
-                                            </div>
-                                            
-                                            {/* Korean Input */}
-                                            <div className="mb-2">
-                                                <label className="text-[10px] font-bold text-slate-400 uppercase">Korean</label>
-                                                <input 
-                                                    className="w-full p-2 bg-white border border-slate-200 rounded-lg font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none"
-                                                    value={ex.kr || ""}
-                                                    onChange={(e) => {
-                                                        const newExamples = [...(explanationDraft as any).examples];
-                                                        newExamples[idx] = { ...newExamples[idx], kr: e.target.value };
-                                                        setExplanationDraft({ ...explanationDraft, examples: newExamples } as any);
-                                                    }}
-                                                />
-                                            </div>
-
-                                            {/* Myanmar Input */}
-                                            <div>
-                                                <label className="text-[10px] font-bold text-slate-400 uppercase">Myanmar</label>
-                                                <input 
-                                                    className="w-full p-2 bg-white border border-slate-200 rounded-lg text-slate-600 focus:ring-2 focus:ring-indigo-500 outline-none font-padauk"
-                                                    value={ex.mm || ""}
-                                                    onChange={(e) => {
-                                                        const newExamples = [...(explanationDraft as any).examples];
-                                                        newExamples[idx] = { ...newExamples[idx], mm: e.target.value };
-                                                        setExplanationDraft({ ...explanationDraft, examples: newExamples } as any);
-                                                    }}
-                                                />
-                                            </div>
-
-                                            {/* Delete Button (Optional but helpful) */}
-                                            <button 
-                                                onClick={() => {
-                                                    const newExamples = (explanationDraft as any).examples.filter((_: any, i: number) => i !== idx);
-                                                    setExplanationDraft({ ...explanationDraft, examples: newExamples } as any);
-                                                }}
-                                                className="absolute top-2 right-2 text-slate-300 hover:text-rose-500 transition-colors"
-                                            >
-                                                <XMarkIcon className="w-4 h-4" />
-                                            </button>
-                                        </div>
-                                    ))}
-
-                                    {/* Add Example Button */}
-                                    <button 
-                                        onClick={() => {
-                                            const newExamples = [...((explanationDraft as any).examples || []), { kr: "", mm: "" }];
-                                            setExplanationDraft({ ...explanationDraft, examples: newExamples } as any);
-                                        }}
-                                        className="py-2 border-2 border-dashed border-slate-200 rounded-xl text-slate-400 font-bold text-sm hover:bg-slate-50 hover:text-indigo-500 hover:border-indigo-200 transition-all flex items-center justify-center gap-2"
-                                    >
-                                        <PlusIcon className="w-4 h-4" />
-                                        Add Example
-                                    </button>
-                                </div>
-                             </div>
-                         )}
-
-                     </div>
-
-                     {/* ACTION BUTTON */}
-                     <button 
-                         onClick={handleRenderFinalExplanation}
-                         className="w-full py-4 bg-gradient-to-r from-indigo-600 to-purple-600 text-white rounded-xl font-bold shadow-lg hover:shadow-xl active:scale-[0.98] transition-all flex justify-center items-center gap-2"
-                     >
-                         <SparklesIcon className="w-5 h-5" />
-                         Render Final Card
-                     </button>
-                </div>
+            {explanationDraft && originalDraft && (
+              <UnifiedCardEditor
+                draft={explanationDraft}
+                original={originalDraft}
+                onChange={setExplanationDraft}
+                onCancel={() => setExplanationDraft(null)}
+                onFinalize={handleRenderFinalExplanation}
+              />
             )}
 
             {/* --- FINAL CARD PREVIEW --- */}
             {data && !explanationDraft && (
                 <div className="mt-4 flex flex-col items-center animate-in fade-in zoom-in duration-500">
+                    <div className="mb-3 w-full"><CardFitGuard content={data} onChange={setFinalFit} compact /></div>
                     <div ref={previewContainerRef} style={{ height: containerHeight, width: '100%', position: 'relative' }} className="rounded-2xl shadow-lg overflow-hidden">
                         <div style={{ transform: `scale(${scale})`, transformOrigin: 'top left', position: 'absolute', top: 0, left: 0 }}>
                             <FlashcardCanvas data={data} />
@@ -776,15 +589,20 @@ const App: React.FC = () => {
 
                     <div className="w-full mt-6 flex gap-3">
                         <button
-                            onClick={handleGenerate}
+                            onClick={() => {
+                                if (!data) return;
+                                if (!originalDraft) setOriginalDraft(JSON.parse(JSON.stringify(data)));
+                                setExplanationDraft(JSON.parse(JSON.stringify(data)));
+                            }}
                             className="flex-1 flex items-center justify-center gap-2 bg-indigo-100 text-indigo-700 hover:bg-indigo-200 py-4 rounded-2xl font-bold shadow-sm active:scale-95 transition-all"
                         >
-                            <ArrowPathIcon className="w-5 h-5" />
-                            Regenerate
+                            <PencilSquareIcon className="w-5 h-5" />
+                            Edit Card
                         </button>
                         <button
                             onClick={() => handleDownload(captureRef1)}
-                            className="flex-1 flex items-center justify-center gap-2 bg-slate-900 text-white py-4 rounded-2xl font-bold shadow-xl active:scale-95 transition-all"
+                            disabled={finalFit === 'checking' || finalFit === 'overflow'}
+                            className="flex-1 flex items-center justify-center gap-2 bg-slate-900 text-white py-4 rounded-2xl font-bold shadow-xl active:scale-95 transition-all disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
                         >
                             <CloudArrowDownIcon className="w-5 h-5" />
                             Save Image
@@ -798,7 +616,7 @@ const App: React.FC = () => {
       {data && (
         <div style={{ position: 'fixed', top: 0, left: '-5000px', pointerEvents: 'none' }}>
            <div ref={captureRef1}>
-               <FlashcardCanvas data={data} />
+               <FlashcardCanvas data={data} broadcast={false} />
            </div>
         </div>
       )}
