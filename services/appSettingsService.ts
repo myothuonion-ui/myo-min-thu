@@ -1,9 +1,13 @@
 export type ProviderSettings = {
   geminiApiKey: string;
   glmApiKey: string;
+  nvidiaModel: string;
   cloudflareAccountId: string;
   cloudflareApiToken: string;
 };
+
+export const NVIDIA_API_BASE_URL = 'https://integrate.api.nvidia.com/v1';
+export const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3-super-120b-a12b';
 
 export type WatermarkSettings = {
   logo: string | null;
@@ -22,6 +26,7 @@ export type ListeningVoiceSettings = {
 const STORAGE_KEYS = {
   geminiApiKey: 'user_gemini_api_key',
   glmApiKey: 'user_glm_api_key',
+  nvidiaModel: 'user_nvidia_model',
   cloudflareAccountId: 'user_cf_account_id',
   cloudflareApiToken: 'user_cf_api_token',
   watermarkLogo: 'global_watermark_logo',
@@ -50,9 +55,11 @@ function clamp(value: unknown, minimum: number, maximum: number, fallback: numbe
 }
 
 export function getProviderSettings(): ProviderSettings {
+  const storedModel = (localStorage.getItem(STORAGE_KEYS.nvidiaModel) || '').trim();
   return {
     geminiApiKey: (localStorage.getItem(STORAGE_KEYS.geminiApiKey) || '').trim(),
     glmApiKey: (localStorage.getItem(STORAGE_KEYS.glmApiKey) || '').trim(),
+    nvidiaModel: /^[A-Za-z0-9._/-]{3,128}$/.test(storedModel) ? storedModel : DEFAULT_NVIDIA_MODEL,
     cloudflareAccountId: (localStorage.getItem(STORAGE_KEYS.cloudflareAccountId) || '').trim(),
     cloudflareApiToken: (localStorage.getItem(STORAGE_KEYS.cloudflareApiToken) || '').trim(),
   };
@@ -61,6 +68,8 @@ export function getProviderSettings(): ProviderSettings {
 export function saveProviderSettings(settings: ProviderSettings) {
   localStorage.setItem(STORAGE_KEYS.geminiApiKey, settings.geminiApiKey.trim());
   localStorage.setItem(STORAGE_KEYS.glmApiKey, settings.glmApiKey.trim());
+  const model = settings.nvidiaModel.trim();
+  localStorage.setItem(STORAGE_KEYS.nvidiaModel, /^[A-Za-z0-9._/-]{3,128}$/.test(model) ? model : DEFAULT_NVIDIA_MODEL);
   localStorage.setItem(STORAGE_KEYS.cloudflareAccountId, settings.cloudflareAccountId.trim());
   localStorage.setItem(STORAGE_KEYS.cloudflareApiToken, settings.cloudflareApiToken.trim());
   notifyAppSettingsChanged();
