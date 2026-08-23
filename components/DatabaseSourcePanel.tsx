@@ -31,7 +31,7 @@ const skills: { id: DatabaseGenerationSkill; label: string }[] = [
 
 type SourceView = 'official' | 'generator';
 
-export const DatabaseSourcePanel: React.FC = () => {
+export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const [open, setOpen] = useState(false);
   const [sourceView, setSourceView] = useState<SourceView>('official');
   const [chapter, setChapter] = useState(1);
@@ -52,7 +52,7 @@ export const DatabaseSourcePanel: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (embedded || !open) return;
     const previousOverflow = document.body.style.overflow;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !generating) setOpen(false);
@@ -63,17 +63,20 @@ export const DatabaseSourcePanel: React.FC = () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener('keydown', closeOnEscape);
     };
-  }, [open, generating]);
+  }, [embedded, open, generating]);
 
   const loadSource = useCallback(async () => {
-    if (!open) return;
+    if (!open && !embedded) return;
     setLoading(true);
     setMessage(null);
     try {
       if (sourceView === 'official') {
-        const result = await getDatabaseQuestions(chapter, skill);
-        setQuestions(result.questions);
-        setContext(null);
+        const [questionResult, contextResult] = await Promise.all([
+          getDatabaseQuestions(chapter, skill),
+          getChapterGenerationContext(chapter, skill),
+        ]);
+        setQuestions(questionResult.questions);
+        setContext(contextResult);
       } else {
         const result = await getChapterGenerationContext(chapter, skill);
         setContext(result);
@@ -86,7 +89,7 @@ export const DatabaseSourcePanel: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [chapter, open, skill, sourceView]);
+  }, [chapter, embedded, open, skill, sourceView]);
 
   useEffect(() => {
     loadSource();
@@ -145,6 +148,7 @@ export const DatabaseSourcePanel: React.FC = () => {
         source_mode: 'database',
         source_chapter: chapter,
         source_knowledge_count: freshContext.knowledgeCount,
+        source_textbook_page_count: freshContext.textbookPageCount,
         source_chapter_title: freshContext.chapter.title_ko,
       });
       loadContent(result);
@@ -159,7 +163,6 @@ export const DatabaseSourcePanel: React.FC = () => {
   const loadContent = (content: FlashcardContent) => {
     setGenerated(content);
     window.dispatchEvent(new CustomEvent('topik:suggest-chapter', { detail: chapter }));
-    window.dispatchEvent(new CustomEvent('topik:generated-content', { detail: content }));
     window.dispatchEvent(new CustomEvent('topik:load-generator-content', { detail: content }));
   };
 
@@ -187,17 +190,17 @@ export const DatabaseSourcePanel: React.FC = () => {
     );
   }, [questions, search]);
 
-  if (!open) return null;
+  if (!open && !embedded) return null;
 
   return (
     <div
-      className="studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/50 p-2 backdrop-blur-md sm:p-5"
-      role="dialog"
-      aria-modal="true"
+      className={embedded ? 'studio-workspace-page' : 'studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/50 p-2 backdrop-blur-md sm:p-5'}
+      role={embedded ? 'region' : 'dialog'}
+      aria-modal={embedded ? undefined : true}
       aria-label="DB Source"
       onMouseDown={(event) => { if (event.target === event.currentTarget && !generating) setOpen(false); }}
     >
-      <section className="studio-modal-panel flex max-h-[calc(100dvh-1rem)] w-full max-w-6xl flex-col overflow-hidden rounded-[26px] border border-white/80 bg-white/95 shadow-[0_30px_110px_rgba(15,23,42,0.30)] sm:max-h-[calc(100dvh-2.5rem)]">
+      <section className={embedded ? 'studio-workspace-panel flex w-full max-w-6xl flex-col overflow-hidden rounded-[26px] border border-white/80 bg-white/95' : 'studio-modal-panel flex max-h-[calc(100dvh-1rem)] w-full max-w-6xl flex-col overflow-hidden rounded-[26px] border border-white/80 bg-white/95 shadow-[0_30px_110px_rgba(15,23,42,0.30)] sm:max-h-[calc(100dvh-2.5rem)]'}>
         <header className="z-20 flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/95 px-4 py-4 backdrop-blur-xl sm:px-6">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xl font-black text-slate-950">
@@ -206,9 +209,9 @@ export const DatabaseSourcePanel: React.FC = () => {
             </div>
             <div className="mt-1 truncate text-xs font-semibold text-slate-500">Browse official database questions or generate from verified chapter knowledge</div>
           </div>
-          <button type="button" onClick={() => !generating && setOpen(false)} disabled={generating} className="shrink-0 rounded-full bg-slate-100 p-2.5 text-slate-600 transition hover:bg-slate-200 disabled:opacity-40" aria-label="Close DB Source">
+          {!embedded && <button type="button" onClick={() => !generating && setOpen(false)} disabled={generating} className="shrink-0 rounded-full bg-slate-100 p-2.5 text-slate-600 transition hover:bg-slate-200 disabled:opacity-40" aria-label="Close DB Source">
             <XMarkIcon className="h-5 w-5" />
-          </button>
+          </button>}
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-6">
@@ -222,6 +225,14 @@ export const DatabaseSourcePanel: React.FC = () => {
               <span className="mt-0.5 block text-[10px] font-semibold">Create from verified knowledge</span>
             </button>
           </div>
+
+          {context && (
+            <div className="mt-3 grid gap-2 rounded-2xl border border-cyan-100 bg-cyan-50/70 p-3 sm:grid-cols-3 sm:p-4">
+              <div><div className="text-[10px] font-black uppercase tracking-wider text-cyan-700">Official textbook</div><div className="mt-1 text-sm font-black text-slate-900">{context.textbookPageCount}/10 pages</div></div>
+              <div><div className="text-[10px] font-black uppercase tracking-wider text-cyan-700">Full chapter text</div><div className="mt-1 text-sm font-black text-slate-900">{context.textbookCharacterCount.toLocaleString()} characters</div></div>
+              <div><div className="text-[10px] font-black uppercase tracking-wider text-cyan-700">Supplementary atoms</div><div className="mt-1 text-sm font-black text-slate-900">{context.knowledgeCount}</div></div>
+            </div>
+          )}
 
           <div className="mt-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
             <div className="grid min-w-0 gap-3 lg:grid-cols-[220px_1fr_auto] lg:items-end">
@@ -313,14 +324,16 @@ export const DatabaseSourcePanel: React.FC = () => {
                   <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white"><SparklesIcon className="h-5 w-5" /></div>
                   <div>
                     <div className="text-base font-black text-slate-950">Generate from Official Data</div>
-                    <div className="mt-1 text-xs font-semibold leading-relaxed text-slate-500">The generator receives only verified/active knowledge from the selected chapter.</div>
+                    <div className="mt-1 text-xs font-semibold leading-relaxed text-slate-500">The generator receives the complete official chapter text plus verified supplementary knowledge.</div>
                   </div>
                 </div>
 
                 <div className="mt-4 rounded-2xl border border-white bg-white/80 p-4">
                   <div className="text-sm font-extrabold text-slate-900">{context?.chapter.title_ko || `Chapter ${chapter}`}</div>
                   <div className="mt-2 flex flex-wrap gap-2">
-                    <span className="rounded-full bg-cyan-50 px-3 py-1.5 text-[10px] font-black text-cyan-800">{context?.knowledgeCount ?? 0} trusted atoms</span>
+                    <span className="rounded-full bg-cyan-50 px-3 py-1.5 text-[10px] font-black text-cyan-800">{context?.textbookPageCount ?? 0}/10 official pages</span>
+                    <span className="rounded-full bg-indigo-50 px-3 py-1.5 text-[10px] font-black text-indigo-700">{context?.textbookCharacterCount?.toLocaleString() ?? 0} characters</span>
+                    <span className="rounded-full bg-slate-100 px-3 py-1.5 text-[10px] font-black text-slate-500">{context?.knowledgeCount ?? 0} supplementary atoms</span>
                     {Object.entries(context?.typeCounts || {}).slice(0, 5).map(([type, count]) => <span key={type} className="rounded-full bg-slate-100 px-3 py-1.5 text-[10px] font-black text-slate-500">{type}: {count}</span>)}
                   </div>
                 </div>
