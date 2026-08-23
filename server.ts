@@ -3,6 +3,10 @@ import cors from 'cors';
 import path from 'path';
 import { loadEnvFile } from 'node:process';
 
+const NVIDIA_API_BASE_URL = 'https://integrate.api.nvidia.com/v1';
+const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3-super-120b-a12b';
+const NVIDIA_MODEL_PATTERN = /^[A-Za-z0-9._/-]{3,128}$/;
+
 // Local development convenience only. Supabase admin access is handled by hosted Edge Functions,
 // so the desktop app never needs a Supabase secret key.
 if (process.env.NODE_ENV !== 'production') {
@@ -76,21 +80,40 @@ async function startServer() {
     }
   });
 
-  // NVIDIA GLM-5.2 proxy. The key is supplied by the local app and is not committed to GitHub.
+  // NVIDIA proxy. The hosted base URL is fixed; the key and selected model come from shared local Settings.
+  app.post('/api/nvidia-models', async (req, res) => {
+    try {
+      const apiKey = String(req.body?.apiKey || process.env.VITE_GLM_API_KEY || '').trim();
+      const response = await fetch(`${NVIDIA_API_BASE_URL}/models`, {
+        headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      });
+      if (!response.ok) return res.status(response.status).json({ error: `NVIDIA model list failed: ${response.status} ${await response.text()}` });
+      const payload: any = await response.json();
+      const models = Array.isArray(payload?.data)
+        ? payload.data.map((item: any) => String(item?.id || '')).filter((id: string) => NVIDIA_MODEL_PATTERN.test(id)).sort()
+        : [];
+      return res.json({ baseUrl: NVIDIA_API_BASE_URL, models });
+    } catch (error: any) {
+      return res.status(500).json({ error: error?.message || 'Unable to load NVIDIA models' });
+    }
+  });
+
   app.post('/api/glm-chat', async (req, res) => {
     try {
       const { apiKey, prompt } = req.body;
       const targetApiKey = apiKey || process.env.VITE_GLM_API_KEY;
+      const model = String(req.body?.model || DEFAULT_NVIDIA_MODEL).trim();
       if (!targetApiKey) return res.status(400).json({ error: 'Missing Nvidia API Key' });
+      if (!NVIDIA_MODEL_PATTERN.test(model)) return res.status(400).json({ error: 'Invalid NVIDIA model ID' });
 
-      const response = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+      const response = await fetch(`${NVIDIA_API_BASE_URL}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${targetApiKey}`,
         },
         body: JSON.stringify({
-          model: 'z-ai/glm-5.2',
+          model,
           messages: [{ role: 'user', content: prompt }],
         }),
       });
