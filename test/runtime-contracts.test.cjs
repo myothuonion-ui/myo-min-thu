@@ -27,22 +27,29 @@ test('Generator has no duplicate credential form and reads shared Settings', () 
   assert.match(service, /user_gemini_api_key/);
 });
 
-test('all interactive panels share the top modal layer and scrolling contract', () => {
+test('primary navigation uses full-page workspaces and keeps only secondary dialogs modal', () => {
   for (const file of [
-    'App.tsx',
     'components/AppSettingsPanel.tsx',
     'components/DatabaseDraftSaver.tsx',
     'components/DatabaseSourcePanel.tsx',
-    'components/DesktopUpdatePanel.tsx',
     'components/KnowledgeImportPanel.tsx',
     'components/ListeningGeneratorPanel.tsx',
   ]) {
+    const content = read(file);
+    assert.match(content, /embedded/);
+    assert.match(content, /studio-workspace-page/);
+    assert.match(content, /role=\{embedded \? 'region' : 'dialog'\}/);
+  }
+  for (const file of ['App.tsx', 'components/DesktopUpdatePanel.tsx']) {
     const content = read(file);
     assert.match(content, /studio-modal-layer/);
     assert.match(content, /z-\[120\]/);
     assert.match(content, /role="dialog"/);
   }
-  assert.match(read('premium-shell.css'), /body:has\(\.studio-modal-layer\)/);
+  const shell = read('index.tsx');
+  assert.match(shell, /<DatabaseSourcePanel embedded \/>/);
+  assert.match(shell, /<AppSettingsPanel embedded \/>/);
+  assert.match(read('premium-shell.css'), /\.studio-workspace-page/);
 });
 
 test('DB Source exposes Official Data, Generator Input, filters, and secure load actions', () => {
@@ -59,6 +66,24 @@ test('DB Source exposes Official Data, Generator Input, filters, and secure load
   assert.match(edge, /content_admins\?select=email/);
   assert.match(edge, /question_options/);
   assert.match(edge, /question_solutions/);
+  assert.match(edge, /chapter_textbook_pages/);
+  assert.match(edge, /textbookPageCount/);
+  assert.match(panel, /complete official chapter text/);
+});
+
+test('all generated and database cards enter the editable fit-checked working copy', () => {
+  const app = read('App.tsx');
+  const editor = read('components/UnifiedCardEditor.tsx');
+  const fit = read('components/CardFitGuard.tsx');
+  const source = read('components/DatabaseSourcePanel.tsx');
+  assert.match(app, /setOriginalDraft/);
+  assert.match(app, /<UnifiedCardEditor/);
+  assert.match(app, /<CardFitGuard/);
+  assert.doesNotMatch(source, /dispatchEvent\(new CustomEvent\('topik:generated-content'/);
+  assert.match(editor, /official source remains unchanged/i);
+  assert.match(editor, /Shorten text to continue/);
+  assert.match(fit, /overflow/);
+  assert.match(fit, /querySelectorAll\('\*'\)/);
 });
 
 test('Android shell bundles web assets and keeps native runtime bridges intact', () => {
