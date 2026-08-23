@@ -54,7 +54,7 @@ export const KnowledgeImportPanel: React.FC<{ embedded?: boolean; hideHeader?: b
         imageData = { mimeType: file.type || 'image/png', base64: dataUrl.split(',')[1] || '' };
       }
 
-      const atoms = await extractKnowledgeAtoms(chapter, sourceText, imageData, settings.geminiApiKey, settings.glmApiKey, addLog);
+      const atoms = await extractKnowledgeAtoms(chapter, sourceText, imageData, settings.geminiApiKey, settings.glmApiKey, settings.nvidiaModel, addLog);
       setPreviewCount(atoms.length);
       const result = await saveKnowledgeAtoms(chapter, atoms, sourceLocation);
       setMessage(`Saved ${result.savedCount} verified knowledge atoms to Chapter ${chapter}${result.skippedCount ? ` • skipped ${result.skippedCount}` : ''}.`);
