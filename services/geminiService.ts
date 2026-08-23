@@ -18,6 +18,14 @@ const IMAGE_GEN_MODELS = [
   'gemini-2.0-flash'
 ];
 
+const CARD_FIT_CONTRACT = `CARD FIT CONTRACT (mandatory):
+- Keep titles/patterns under 60 characters.
+- Keep question_text under 180 characters and every option under 90 characters.
+- Keep a reading passage under 600 characters.
+- Keep Myanmar explanations under 700 characters.
+- Use at most 3 examples and at most 6 vocabulary/meaning rows.
+- Prefer concise natural wording. Never truncate a word, sentence, or explanation.`;
+
 const SYSTEM_PROMPTS: Record<string, string> = {
   vocab: `You are an expert EPS-TOPIK Exam Creator specializing in the New System (စနစ်သစ်) format.
 Create a vocabulary card.
@@ -521,7 +529,7 @@ export const generateFlashcardContent = async (
     // (For all other modes: vocab, grammar, reading, line, etc.)
     // ==========================================
     let reasoningJson = "";
-    const brainPrompt = `You are an expert Korean language teacher. Analyze the following input and generate the requested educational content.\n\nInput:\n${normalizedInput}\n\nRequired Format:\n${sysPrompt}\n\nOutput strictly valid JSON.`;
+    const brainPrompt = `You are an expert Korean language teacher. Analyze the following input and generate the requested educational content.\n\n${CARD_FIT_CONTRACT}\n\nInput:\n${normalizedInput}\n\nRequired Format:\n${sysPrompt}\n\nOutput strictly valid JSON.`;
     
     // Simple Line optimization
     let skipGlm = false;
@@ -558,6 +566,7 @@ Your tasks:
 3. Review and fix Myanmar (Burmese) phrasing to ensure it is natural, clear, and perfectly spelled.
 4. Ensure the JSON structure exactly matches the required format.
 5. If there is a conflict or obvious error in the generated logic, reconcile it using the original input context.
+6. Enforce this output-size policy:\n${CARD_FIT_CONTRACT}
 
 Original Input:
 ${normalizedInput}
