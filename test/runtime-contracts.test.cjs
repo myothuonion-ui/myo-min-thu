@@ -80,6 +80,11 @@ test('Android shell bundles web assets and keeps native runtime bridges intact',
   assert.match(network, />127\.0\.0\.1</);
   assert.match(manifest, /FileProvider/);
   assert.match(manifest, /REQUEST_INSTALL_PACKAGES/);
+  assert.match(manifest, /android:icon="@mipmap\/ic_launcher"/);
+  assert.match(manifest, /android:roundIcon="@mipmap\/ic_launcher"/);
+  for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
+    assert.ok(fs.existsSync(path.join(root, `android/app/src/main/res/mipmap-${density}/ic_launcher.png`)), `missing ${density} launcher icon`);
+  }
 });
 
 test('Admin sessions remain refreshable and service-role secrets stay server-side', () => {
