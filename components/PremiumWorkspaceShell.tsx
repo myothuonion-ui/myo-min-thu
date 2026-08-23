@@ -11,7 +11,7 @@ import {
 } from '@heroicons/react/24/solid';
 import { getContentBankStatus, type ContentBankStatus } from '../services/contentBankService';
 
-type Workspace = 'generator' | 'database' | 'knowledge' | 'listening' | 'content';
+export type Workspace = 'generator' | 'database' | 'knowledge' | 'listening' | 'content' | 'settings';
 
 const navItems: Array<{
   id: Workspace;
@@ -24,10 +24,10 @@ const navItems: Array<{
   { id: 'knowledge', label: 'Knowledge', subtitle: 'Official source bank', icon: AcademicCapIcon },
   { id: 'listening', label: 'Listening', subtitle: 'Question + audio', icon: SpeakerWaveIcon },
   { id: 'content', label: 'Content Bank', subtitle: 'Review & save drafts', icon: DocumentTextIcon },
+  { id: 'settings', label: 'Settings', subtitle: 'Account, API & brand', icon: Cog6ToothIcon },
 ];
 
-export const PremiumWorkspaceShell: React.FC = () => {
-  const [active, setActive] = useState<Workspace>('generator');
+export const PremiumWorkspaceShell: React.FC<{ active: Workspace; onChange: (workspace: Workspace) => void }> = ({ active, onChange }) => {
   const [status, setStatus] = useState<ContentBankStatus | null>(null);
   const [version, setVersion] = useState('');
 
@@ -56,18 +56,8 @@ export const PremiumWorkspaceShell: React.FC = () => {
   }, [status]);
 
   const openWorkspace = (workspace: Workspace) => {
-    setActive(workspace);
-    if (workspace === 'generator') {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-    const events: Record<Exclude<Workspace, 'generator'>, string> = {
-      database: 'topik:open-db-source',
-      knowledge: 'topik:open-knowledge',
-      listening: 'topik:open-listening',
-      content: 'topik:open-content-bank',
-    };
-    window.dispatchEvent(new CustomEvent(events[workspace]));
+    onChange(workspace);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (
@@ -113,11 +103,6 @@ export const PremiumWorkspaceShell: React.FC = () => {
           {status?.email && <div className="mt-1 truncate pl-[18px] text-[9px] font-semibold text-slate-400">{status.email}</div>}
         </div>
 
-        <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'account' }))} className="flex w-full items-center gap-3 rounded-2xl border border-transparent px-3 py-3 text-slate-600 transition hover:border-white hover:bg-white/80 hover:text-slate-950 hover:shadow-sm">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900/[0.04]"><Cog6ToothIcon className="h-5 w-5" /></div>
-          <div className="premium-sidebar-copy text-sm font-extrabold">Settings</div>
-        </button>
-
         <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-updates'))} className="flex w-full items-center gap-3 rounded-2xl border border-transparent px-3 py-3 text-slate-500 transition hover:border-white hover:bg-white/80 hover:text-slate-950 hover:shadow-sm">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900/[0.04]"><ArrowPathIcon className="h-5 w-5" /></div>
           <div className="premium-sidebar-copy text-sm font-extrabold">App Updates</div>
@@ -140,10 +125,6 @@ export const PremiumWorkspaceShell: React.FC = () => {
           </button>
         );
       })}
-      <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'account' }))} className="flex min-w-[62px] flex-1 flex-col items-center justify-center gap-1 rounded-xl px-2 py-2 text-[9px] font-extrabold text-slate-500">
-        <Cog6ToothIcon className="h-5 w-5" />
-        <span>Settings</span>
-      </button>
     </nav>
     </>
   );
