@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import { ListeningData } from '../types';
 import type { LogEntry } from './geminiService';
-import { getListeningVoiceSettings } from './appSettingsService';
+import { DEFAULT_NVIDIA_MODEL, getListeningVoiceSettings } from './appSettingsService';
 import { assertValidGeneratedContent } from './generationValidationService';
 
 const TEXT_MODELS = ['gemini-3.7-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview'];
@@ -33,11 +33,11 @@ async function geminiText(apiKey: string, parts: any[], config: any = {}) {
   throw lastError || new Error('All Gemini text models failed.');
 }
 
-async function callGlm(glmApiKey: string, prompt: string): Promise<string> {
+async function callGlm(glmApiKey: string, nvidiaModel: string, prompt: string): Promise<string> {
   const response = await fetch('/api/glm-chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ apiKey: glmApiKey, prompt }),
+    body: JSON.stringify({ apiKey: glmApiKey, model: nvidiaModel, prompt }),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data?.error || `GLM request failed (${response.status})`);
@@ -183,11 +183,15 @@ export async function generateListeningContent(
   imageData: { mimeType: string; base64: string } | null,
   geminiApiKey: string,
   glmApiKey?: string,
+  nvidiaModel?: string,
   onProgress?: (log: LogEntry) => void,
   options: { includeAudio?: boolean } = {},
 ): Promise<ListeningData> {
   const geminiKey = sanitizeKey(geminiApiKey);
   const glmKey = sanitizeKey(glmApiKey);
+  const selectedNvidiaModel = /^[A-Za-z0-9._/-]{3,128}$/.test((nvidiaModel || '').trim())
+    ? (nvidiaModel || '').trim()
+    : DEFAULT_NVIDIA_MODEL;
   if (!geminiKey) throw new Error('Gemini API key is required for Listening + TTS.');
 
   const log = (step: string, model: string, status: LogEntry['status']) => {
@@ -229,9 +233,9 @@ ${LISTENING_SCHEMA}`;
   let draft = '';
   if (glmKey) {
     try {
-      log('Writing Listening Question', 'Nvidia z-ai/glm-5.2', 'running');
-      draft = await callGlm(glmKey, brainPrompt);
-      log('Writing Listening Question', 'Nvidia z-ai/glm-5.2', 'done');
+      log('Writing Listening Question', `NVIDIA ${selectedNvidiaModel}`, 'running');
+      draft = await callGlm(glmKey, selectedNvidiaModel, brainPrompt);
+      log('Writing Listening Question', `NVIDIA ${selectedNvidiaModel}`, 'done');
     } catch {
       log('Writing Listening Question', 'Gemini fallback', 'running');
       draft = await geminiText(geminiKey, [{ text: brainPrompt }], { responseMimeType: 'application/json' });

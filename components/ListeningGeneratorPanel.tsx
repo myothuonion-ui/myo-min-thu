@@ -55,7 +55,7 @@ export const ListeningGeneratorPanel: React.FC<{ embedded?: boolean }> = ({ embe
         : speakerChoice === 'double'
           ? 'Required format: two-speaker dialogue. Set speaker_mode to double and label every turn Man: or Woman:.'
           : 'Choose single or two speakers automatically based on the question.';
-      const result = await generateListeningContent(`${speakerInstruction}\n${source}`.trim(), imageData, settings.geminiApiKey, settings.glmApiKey, (entry) => {
+      const result = await generateListeningContent(`${speakerInstruction}\n${source}`.trim(), imageData, settings.geminiApiKey, settings.glmApiKey, settings.nvidiaModel, (entry) => {
         setLogs((previous) => {
           const index = previous.findIndex((item) => item.step === entry.step);
           if (index < 0) return [...previous, entry];

@@ -131,6 +131,7 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean; hideHeader?: bo
           null,
           settings.geminiApiKey,
           settings.glmApiKey,
+          settings.nvidiaModel,
           reportProgress,
         );
       } else {
@@ -141,6 +142,7 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean; hideHeader?: bo
           [],
           settings.geminiApiKey,
           settings.glmApiKey,
+          settings.nvidiaModel,
           settings.cloudflareAccountId,
           settings.cloudflareApiToken,
           reportProgress,
@@ -237,14 +239,6 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean; hideHeader?: bo
               <span className="mt-0.5 block text-[10px] font-semibold">Create from verified knowledge</span>
             </button>
           </div>
-
-          {context && (
-            <div className="mt-3 grid gap-2 rounded-2xl border border-cyan-100 bg-cyan-50/70 p-3 sm:grid-cols-3 sm:p-4">
-              <div><div className="text-[10px] font-black uppercase tracking-wider text-cyan-700">Official textbook</div><div className="mt-1 text-sm font-black text-slate-900">{context.textbookPageCount}/10 pages</div></div>
-              <div><div className="text-[10px] font-black uppercase tracking-wider text-cyan-700">Full chapter text</div><div className="mt-1 text-sm font-black text-slate-900">{context.textbookCharacterCount.toLocaleString()} characters</div></div>
-              <div><div className="text-[10px] font-black uppercase tracking-wider text-cyan-700">Supplementary atoms</div><div className="mt-1 text-sm font-black text-slate-900">{context.knowledgeCount}</div></div>
-            </div>
-          )}
 
           <div className="mt-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
             <div className="grid min-w-0 gap-3 lg:grid-cols-[220px_1fr_auto] lg:items-end">

@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import { FlashcardContent, FlashcardType } from '../types';
 import { assertValidGeneratedContent } from './generationValidationService';
+import { DEFAULT_NVIDIA_MODEL } from './appSettingsService';
 
 // Models ordered with the user-verified latest flash-lite and flash models first
 const TEXT_MODELS = [
@@ -313,7 +314,7 @@ async function generateWithFallback(apiKey: string, contentParts: any[], config:
     throw lastError || new Error("All Gemini models failed to generate content.");
 }
 
-async function callGlmBrain(glmApiKey: string, brainPrompt: string): Promise<string> {
+async function callGlmBrain(glmApiKey: string, nvidiaModel: string, brainPrompt: string): Promise<string> {
     const cleanKey = sanitizeKey(glmApiKey);
     if (!cleanKey) {
         throw new Error("Nvidia API key is missing");
@@ -326,6 +327,7 @@ async function callGlmBrain(glmApiKey: string, brainPrompt: string): Promise<str
         },
         body: JSON.stringify({
             apiKey: cleanKey,
+            model: nvidiaModel,
             prompt: brainPrompt
         })
     });
@@ -387,6 +389,7 @@ export const generateFlashcardContent = async (
   motivationHistory?: string[],
   apiKey?: string,
   glmApiKey?: string,
+  nvidiaModel?: string,
   cfAccountId?: string,
   cfApiToken?: string,
   onProgress?: (log: LogEntry) => void
@@ -401,6 +404,9 @@ export const generateFlashcardContent = async (
     // 1. Resolve & Sanitize API Keys
     const cleanApiKey = sanitizeKey(apiKey) || sanitizeKey(import.meta.env.VITE_GEMINI_API_KEY);
     const cleanGlmKey = sanitizeKey(glmApiKey) || sanitizeKey(import.meta.env.VITE_GLM_API_KEY);
+    const selectedNvidiaModel = /^[A-Za-z0-9._/-]{3,128}$/.test((nvidiaModel || '').trim())
+      ? (nvidiaModel || '').trim()
+      : DEFAULT_NVIDIA_MODEL;
     const cleanCfAccId = sanitizeKey(cfAccountId);
     const cleanCfToken = sanitizeKey(cfApiToken);
 
@@ -465,7 +471,7 @@ export const generateFlashcardContent = async (
 
     // ==========================================
     // MODE 11: VISUAL WORD QUIZ
-    // Flow: Gemini (extract) -> GLM-5.2 (quiz) -> Cloudflare FLUX.2 (image)
+    // Flow: Gemini (extract) -> selected NVIDIA NIM (quiz) -> Cloudflare FLUX.2 (image)
     // ==========================================
     if (mode === 'quiz_word') {
         const targetWordParts = [
@@ -490,9 +496,9 @@ export const generateFlashcardContent = async (
         if (cleanGlmKey) {
             const brainPrompt = `Generate a vocabulary quiz for the Korean word "${targetWord}".\n\nStrictly follow this JSON format:\n${sysPrompt}`;
             try {
-                addLog("Generating Quiz", "Nvidia z-ai/glm-5.2", "running");
-                quizJsonStr = await callGlmBrain(cleanGlmKey, brainPrompt);
-                addLog("Generating Quiz", "Nvidia z-ai/glm-5.2", "done");
+                addLog("Generating Quiz", `NVIDIA ${selectedNvidiaModel}`, "running");
+                quizJsonStr = await callGlmBrain(cleanGlmKey, selectedNvidiaModel, brainPrompt);
+                addLog("Generating Quiz", `NVIDIA ${selectedNvidiaModel}`, "done");
             } catch(e) {
                 console.warn("Nvidia API failed for quiz_word, fallback to Gemini:", e);
                 addLog("Generating Quiz", "Gemini (Fallback)", "running");
@@ -538,9 +544,9 @@ export const generateFlashcardContent = async (
 
     if (cleanGlmKey && !skipGlm) {
         try {
-            addLog("Brainstorming Content", "Nvidia z-ai/glm-5.2", "running");
-            reasoningJson = await callGlmBrain(cleanGlmKey, brainPrompt);
-            addLog("Brainstorming Content", "Nvidia z-ai/glm-5.2", "done");
+            addLog("Brainstorming Content", `NVIDIA ${selectedNvidiaModel}`, "running");
+            reasoningJson = await callGlmBrain(cleanGlmKey, selectedNvidiaModel, brainPrompt);
+            addLog("Brainstorming Content", `NVIDIA ${selectedNvidiaModel}`, "done");
         } catch (e) {
             console.warn("Nvidia API failed, falling back to Gemini for Brain:", e);
             const brainParts = [{ text: brainPrompt }];

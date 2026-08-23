@@ -28,6 +28,7 @@ class LocalAppServer(
         return try {
             when {
                 session.method == Method.GET && session.uri == "/api/health" -> json(200, JSONObject().put("ok", true).put("runtime", "android"))
+                session.method == Method.POST && session.uri == "/api/nvidia-models" -> handleNvidiaModels(session)
                 session.method == Method.POST && session.uri == "/api/glm-chat" -> handleGlm(session)
                 session.method == Method.POST && session.uri == "/api/generate-image" -> handleCloudflare(session)
                 else -> serveWebAsset(session.uri)
@@ -49,15 +50,17 @@ class LocalAppServer(
         val body = requestJson(session)
         val apiKey = body.optString("apiKey").trim()
         val prompt = body.optString("prompt").trim()
+        val model = body.optString("model", DEFAULT_NVIDIA_MODEL).trim()
         if (apiKey.isBlank()) return json(400, JSONObject().put("error", "Missing Nvidia API Key"))
         if (prompt.isBlank()) return json(400, JSONObject().put("error", "Missing prompt"))
+        if (!NVIDIA_MODEL_PATTERN.matches(model)) return json(400, JSONObject().put("error", "Invalid NVIDIA model ID"))
 
         val payload = JSONObject()
-            .put("model", "z-ai/glm-5.2")
+            .put("model", model)
             .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
 
         val request = Request.Builder()
-            .url("https://integrate.api.nvidia.com/v1/chat/completions")
+            .url("$NVIDIA_API_BASE_URL/chat/completions")
             .header("Authorization", "Bearer $apiKey")
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
@@ -70,6 +73,34 @@ class LocalAppServer(
             }
             return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", text)
         }
+    }
+
+    private fun handleNvidiaModels(session: IHTTPSession): Response {
+        val body = requestJson(session)
+        val apiKey = body.optString("apiKey").trim()
+        val request = Request.Builder()
+            .url("$NVIDIA_API_BASE_URL/models")
+            .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey") }
+            .get()
+            .build()
+
+        http.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) return json(response.code, JSONObject().put("error", "NVIDIA model list failed: ${response.code} $text"))
+            val data = JSONObject(text).optJSONArray("data") ?: org.json.JSONArray()
+            val models = org.json.JSONArray()
+            for (index in 0 until data.length()) {
+                val id = data.optJSONObject(index)?.optString("id").orEmpty()
+                if (NVIDIA_MODEL_PATTERN.matches(id)) models.put(id)
+            }
+            return json(200, JSONObject().put("baseUrl", NVIDIA_API_BASE_URL).put("models", models))
+        }
+    }
+
+    companion object {
+        private const val NVIDIA_API_BASE_URL = "https://integrate.api.nvidia.com/v1"
+        private const val DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3-super-120b-a12b"
+        private val NVIDIA_MODEL_PATTERN = Regex("^[A-Za-z0-9._/-]{3,128}$")
     }
 
     private fun handleCloudflare(session: IHTTPSession): Response {

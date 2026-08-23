@@ -6,6 +6,7 @@ import { UnifiedCardEditor } from './components/UnifiedCardEditor';
 import { CardFitGuard, type CardFitState } from './components/CardFitGuard';
 import { generateFlashcardContent, LogEntry } from './services/geminiService';
 import { getProviderSettings, getWatermarkSettings } from './services/appSettingsService';
+import { saveAndroidCardImage } from './services/androidNativeUpdater';
 import { FlashcardContent, FlashcardType } from './types';
 import { 
     CloudArrowDownIcon,
@@ -30,6 +31,14 @@ import {
     TrashIcon
 } from '@heroicons/react/24/solid';
 
+type SaveQuality = 'standard' | 'high' | 'maximum';
+
+const SAVE_QUALITY: Record<SaveQuality, { scale: number; jpegQuality: number; label: string }> = {
+  standard: { scale: 1, jpegQuality: 0.78, label: 'Standard · smaller file' },
+  high: { scale: 1.5, jpegQuality: 0.88, label: 'High · recommended' },
+  maximum: { scale: 2, jpegQuality: 0.96, label: 'Maximum · largest file' },
+};
+
 const App: React.FC = () => {
   // --- STATE ---
   const [input, setInput] = useState('');
@@ -47,6 +56,9 @@ const App: React.FC = () => {
   const [explanationDraft, setExplanationDraft] = useState<FlashcardContent | null>(null);
   const [originalDraft, setOriginalDraft] = useState<FlashcardContent | null>(null);
   const [finalFit, setFinalFit] = useState<CardFitState>('checking');
+  const [saveQuality, setSaveQuality] = useState<SaveQuality>('high');
+  const [savingImage, setSavingImage] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   
@@ -201,6 +213,7 @@ const App: React.FC = () => {
           input, mode, imageData, motivationHistory, 
           providerSettings.geminiApiKey,
           providerSettings.glmApiKey,
+          providerSettings.nvidiaModel,
           providerSettings.cloudflareAccountId,
           providerSettings.cloudflareApiToken,
           (log) => {
@@ -309,6 +322,7 @@ const App: React.FC = () => {
     setGenerationLogs([]);
     setError(null);
     setFinalFit('checking');
+    setSaveStatus(null);
   };
 
   // --- EXPLANATION FLOW: FINAL RENDER ---
@@ -330,10 +344,9 @@ const App: React.FC = () => {
   // --- DOWNLOAD LOGIC ---
   const handleDownload = async (targetRef: React.RefObject<HTMLDivElement | null>) => {
     if (!targetRef.current) return;
-    if (finalFit === 'overflow' || finalFit === 'checking') {
-      alert(finalFit === 'overflow' ? 'Some text is outside the card. Edit and shorten it before saving.' : 'Please wait for the card fit check to finish.');
-      return;
-    }
+    if (savingImage) return;
+    setSavingImage(true);
+    setSaveStatus('Preparing image…');
     try {
       // Determine explicit background color
       let captureBg = null;
@@ -352,9 +365,8 @@ const App: React.FC = () => {
       // OPTIMIZATION for Image Remaster
       const isRemaster = mode === 'image_enhance';
       
-      // UPDATED: Scale 1.0 (Native 1080p).
-      // This combined with JPEG 0.7 quality ensures files are small (< 1MB) but sharp.
-      const downloadScale = isRemaster ? 1.0 : 1.5; 
+      const quality = SAVE_QUALITY[saveQuality];
+      const downloadScale = isRemaster ? Math.max(1, quality.scale - 0.25) : quality.scale;
       
       // Use JPEG for Remaster to strictly reduce file size under 1MB
       const fileType = isRemaster ? 'image/jpeg' : 'image/png';
@@ -368,14 +380,35 @@ const App: React.FC = () => {
         logging: false
       });
       
-      const link = document.createElement('a');
-      link.download = `mt-eps-topik-card-${mode}-${Date.now()}.${fileExt}`;
-      // Use lower quality 0.7 for JPEG to guarantee small size
-      link.href = canvas.toDataURL(fileType, 0.7);
-      link.click();
-    } catch (err) {
+      const fileName = `mt-eps-topik-card-${mode}-${Date.now()}.${fileExt}`;
+      const nativeSave = saveAndroidCardImage(
+        fileName,
+        fileType,
+        canvas.toDataURL(fileType, quality.jpegQuality).split(',')[1] || '',
+      );
+
+      if (nativeSave) {
+        await nativeSave;
+        setSaveStatus(`Saved to Pictures / MT EPS TOPIK · ${quality.label}`);
+      } else {
+        const blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob((value) => value ? resolve(value) : reject(new Error('Image encoding failed.')), fileType, quality.jpegQuality);
+        });
+        const objectUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.download = fileName;
+        link.href = objectUrl;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        setSaveStatus(`Download started · ${quality.label}`);
+      }
+    } catch (err: any) {
       console.warn(err);
-      alert("Save failed. Please try again.");
+      setSaveStatus(err?.message || 'Save failed. Please try again.');
+    } finally {
+      setSavingImage(false);
     }
   };
 
@@ -532,7 +565,21 @@ const App: React.FC = () => {
                         </div>
                     </div>
 
-                    <div className="w-full mt-6 flex gap-3">
+                    <div className="mt-5 grid w-full gap-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:grid-cols-[auto_minmax(0,1fr)] sm:items-center">
+                      <label htmlFor="save-quality" className="text-xs font-black uppercase tracking-[0.14em] text-slate-500">Save quality</label>
+                      <select
+                        id="save-quality"
+                        aria-label="Save quality"
+                        value={saveQuality}
+                        onChange={(event) => { setSaveQuality(event.target.value as SaveQuality); setSaveStatus(null); }}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-extrabold text-slate-800 outline-none focus:border-indigo-500"
+                      >
+                        {Object.entries(SAVE_QUALITY).map(([value, option]) => <option key={value} value={value}>{option.label}</option>)}
+                      </select>
+                    </div>
+                    {saveStatus && <div role="status" className="mt-2 w-full rounded-xl bg-slate-100 px-3 py-2 text-center text-xs font-bold text-slate-700">{saveStatus}</div>}
+
+                    <div className="w-full mt-3 flex gap-3">
                         <button
                             onClick={() => {
                                 if (!data) return;
@@ -546,11 +593,11 @@ const App: React.FC = () => {
                         </button>
                         <button
                             onClick={() => handleDownload(captureRef1)}
-                            disabled={finalFit === 'checking' || finalFit === 'overflow'}
+                            disabled={savingImage}
                             className="flex-1 flex items-center justify-center gap-2 bg-slate-900 text-white py-4 rounded-2xl font-bold shadow-xl active:scale-95 transition-all disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
                         >
                             <CloudArrowDownIcon className="w-5 h-5" />
-                            Save Image
+                            {savingImage ? 'Saving…' : 'Save Image'}
                         </button>
                         <button
                             onClick={clearGeneratedResult}

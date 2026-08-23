@@ -99,6 +99,43 @@ test('DB Source exposes Official Data, Generator Input, filters, and secure load
   assert.match(edge, /chapter_textbook_pages/);
   assert.match(edge, /textbookPageCount/);
   assert.match(panel, /complete official chapter text/);
+  assert.doesNotMatch(panel, />Official textbook</);
+  assert.doesNotMatch(panel, />Full chapter text</);
+  assert.doesNotMatch(panel, />Supplementary atoms</);
+});
+
+test('NVIDIA endpoint is fixed while the selected model is shared by every generator', () => {
+  const settingsService = read('services/appSettingsService.ts');
+  const settingsPanel = read('components/AppSettingsPanel.tsx');
+  const server = read('server.ts');
+  const androidServer = read('android/app/src/main/java/com/mteps/topik/LocalAppServer.kt');
+  const generator = read('services/geminiService.ts');
+  const listening = read('services/listeningService.ts');
+  const knowledge = read('services/knowledgeImportService.ts');
+  assert.match(settingsService, /https:\/\/integrate\.api\.nvidia\.com\/v1/);
+  assert.match(settingsService, /user_nvidia_model/);
+  assert.match(settingsPanel, /Fixed NVIDIA endpoint/);
+  assert.match(settingsPanel, /Refresh models/);
+  assert.match(server, /\/api\/nvidia-models/);
+  assert.match(androidServer, /\/api\/nvidia-models/);
+  for (const source of [generator, listening, knowledge]) {
+    assert.match(source, /model: nvidiaModel/);
+    assert.doesNotMatch(source, /z-ai\/glm-5\.2/);
+  }
+});
+
+test('card save offers quality choice and Android gallery persistence without fit-state blocking', () => {
+  const app = read('App.tsx');
+  const bridge = read('services/androidNativeUpdater.ts');
+  const native = read('android/app/src/main/java/com/mteps/topik/EpsAndroidNative.kt');
+  assert.match(app, /Save quality/);
+  assert.match(app, /standard: \{ scale: 1/);
+  assert.match(app, /maximum: \{ scale: 2/);
+  assert.match(app, /saveAndroidCardImage/);
+  assert.doesNotMatch(app, /disabled=\{finalFit === 'checking' \|\| finalFit === 'overflow'\}/);
+  assert.match(bridge, /saveBase64File/);
+  assert.match(native, /MediaStore\.Images\.Media\.EXTERNAL_CONTENT_URI/);
+  assert.match(native, /Pictures\/MT EPS TOPIK|DIRECTORY_PICTURES/);
 });
 
 test('all generated and database cards enter the editable fit-checked working copy', () => {

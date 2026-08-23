@@ -4,6 +4,7 @@ type NativeAndroidObject = {
   getVersion?: () => string;
   checkForUpdates?: (requestId: string) => void;
   installUpdate?: (requestId: string) => void;
+  saveBase64File?: (requestId: string, fileName: string, mimeType: string, base64Data: string) => void;
 };
 
 declare global {
@@ -11,6 +12,7 @@ declare global {
     EpsAndroidNative?: NativeAndroidObject;
     __epsAndroidUpdaterResolve?: (requestId: string, payloadJson: string) => void;
     __epsAndroidUpdaterProgress?: (payloadJson: string) => void;
+    __epsAndroidFileResolve?: (requestId: string, payloadJson: string) => void;
   }
 }
 
@@ -21,6 +23,7 @@ type PendingRequest = {
 };
 
 const pending = new Map<string, PendingRequest>();
+const pendingFiles = new Map<string, PendingRequest>();
 const progressListeners = new Set<(payload: UpdateProgress) => void>();
 let installed = false;
 
@@ -72,6 +75,20 @@ export function installAndroidUpdaterBridge() {
     } catch {}
   };
 
+  window.__epsAndroidFileResolve = (id, payloadJson) => {
+    const item = pendingFiles.get(id);
+    if (!item) return;
+    pendingFiles.delete(id);
+    window.clearTimeout(item.timeout);
+    try {
+      const payload = JSON.parse(payloadJson || '{}');
+      if (payload?.ok) item.resolve(payload);
+      else item.reject(new Error(payload?.error || 'Android could not save the image.'));
+    } catch (error) {
+      item.reject(error);
+    }
+  };
+
   window.epsAndroid = {
     getVersion: async () => String(window.EpsAndroidNative?.getVersion?.() || '0.0.0'),
     checkForUpdates: () => callNative('checkForUpdates'),
@@ -81,4 +98,24 @@ export function installAndroidUpdaterBridge() {
       return () => progressListeners.delete(callback);
     },
   };
+}
+
+export function saveAndroidCardImage(fileName: string, mimeType: string, base64Data: string): Promise<any> | null {
+  const native = window.EpsAndroidNative;
+  if (typeof native?.saveBase64File !== 'function') return null;
+  const id = `file_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  return new Promise((resolve, reject) => {
+    const timeout = window.setTimeout(() => {
+      pendingFiles.delete(id);
+      reject(new Error('Android image save timed out.'));
+    }, 90 * 1000);
+    pendingFiles.set(id, { resolve, reject, timeout });
+    try {
+      native.saveBase64File?.(id, fileName, mimeType, base64Data);
+    } catch (error) {
+      window.clearTimeout(timeout);
+      pendingFiles.delete(id);
+      reject(error);
+    }
+  });
 }

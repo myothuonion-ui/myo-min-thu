@@ -5,6 +5,7 @@ import {
   getContentAdminAccessToken,
 } from './supabaseAdminAuthService';
 import type { LogEntry } from './geminiService';
+import { DEFAULT_NVIDIA_MODEL } from './appSettingsService';
 
 const TEXT_MODELS = ['gemini-3.7-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview'];
 const SAVE_KNOWLEDGE_URL = `${CONTENT_BANK_SUPABASE_URL}/functions/v1/save-knowledge`;
@@ -58,11 +59,11 @@ async function geminiText(apiKey: string, parts: any[], config: any = {}) {
   throw lastError || new Error('Gemini extraction failed.');
 }
 
-async function callGlm(apiKey: string, prompt: string) {
+async function callGlm(apiKey: string, nvidiaModel: string, prompt: string) {
   const response = await fetch('/api/glm-chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ apiKey, prompt }),
+    body: JSON.stringify({ apiKey, model: nvidiaModel, prompt }),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data?.error || `GLM request failed (${response.status})`);
@@ -93,10 +94,14 @@ export async function extractKnowledgeAtoms(
   imageData: { mimeType: string; base64: string } | null,
   geminiApiKey: string,
   glmApiKey?: string,
+  nvidiaModel?: string,
   onProgress?: (entry: LogEntry) => void,
 ): Promise<KnowledgeAtom[]> {
   const geminiKey = sanitizeKey(geminiApiKey);
   const glmKey = sanitizeKey(glmApiKey);
+  const selectedNvidiaModel = /^[A-Za-z0-9._/-]{3,128}$/.test((nvidiaModel || '').trim())
+    ? (nvidiaModel || '').trim()
+    : DEFAULT_NVIDIA_MODEL;
   if (!geminiKey) throw new Error('Gemini API key is required.');
 
   const log = (step: string, model: string, status: LogEntry['status']) => onProgress?.({ step, model, status, time: new Date().toLocaleTimeString() });
@@ -133,9 +138,9 @@ ${ATOM_SCHEMA}`;
   let draft = '';
   if (glmKey) {
     try {
-      log('Extracting Knowledge', 'Nvidia z-ai/glm-5.2', 'running');
-      draft = await callGlm(glmKey, extractionPrompt);
-      log('Extracting Knowledge', 'Nvidia z-ai/glm-5.2', 'done');
+      log('Extracting Knowledge', `NVIDIA ${selectedNvidiaModel}`, 'running');
+      draft = await callGlm(glmKey, selectedNvidiaModel, extractionPrompt);
+      log('Extracting Knowledge', `NVIDIA ${selectedNvidiaModel}`, 'done');
     } catch {
       log('Extracting Knowledge', 'Gemini fallback', 'running');
       draft = await geminiText(geminiKey, [{ text: extractionPrompt }], { responseMimeType: 'application/json' });
