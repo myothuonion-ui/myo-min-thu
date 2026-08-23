@@ -53,9 +53,6 @@ const App: React.FC = () => {
   // Motivation History
   const [motivationHistory, setMotivationHistory] = useState<string[]>([]);
 
-  // Navigation / Drawer State
-  const [isMenuOpen, setIsMenuOpen] = useState(false);
-  
   // File Upload State
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
@@ -86,34 +83,10 @@ const App: React.FC = () => {
       setData(null);
       setOriginalDraft(JSON.parse(JSON.stringify(content)));
       setExplanationDraft(JSON.parse(JSON.stringify(content)));
-      setIsMenuOpen(false);
       setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }), 100);
     };
     window.addEventListener('topik:load-generator-content', loadGeneratedContent as EventListener);
     return () => window.removeEventListener('topik:load-generator-content', loadGeneratedContent as EventListener);
-  }, []);
-
-  useEffect(() => {
-    if (!isMenuOpen) return;
-    const previousOverflow = document.body.style.overflow;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIsMenuOpen(false);
-    };
-    document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', closeOnEscape);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener('keydown', closeOnEscape);
-    };
-  }, [isMenuOpen]);
-
-  useEffect(() => {
-    const handleWorkspaceChanged = (event: Event) => {
-      const workspace = (event as CustomEvent<string>).detail;
-      if (workspace !== 'generator') setIsMenuOpen(false);
-    };
-    window.addEventListener('topik:workspace-changed', handleWorkspaceChanged as EventListener);
-    return () => window.removeEventListener('topik:workspace-changed', handleWorkspaceChanged as EventListener);
   }, []);
 
   // --- MENU / MODES CONFIG ---
@@ -134,14 +107,9 @@ const App: React.FC = () => {
   ];
 
   const currentModeInfo = modes.find(m => m.id === mode);
-  const quickModeOrder = ['vocab', 'grammar', 'reading', 'blank'];
-  const quickModes = modes
-    .filter((item) => quickModeOrder.includes(item.id))
-    .sort((left, right) => quickModeOrder.indexOf(left.id) - quickModeOrder.indexOf(right.id));
 
   const selectMode = (nextMode: FlashcardType) => {
     setMode(nextMode);
-    setIsMenuOpen(false);
     setData(null);
     setExplanationDraft(null);
     setOriginalDraft(null);
@@ -214,9 +182,6 @@ const App: React.FC = () => {
     setData(null);
     setExplanationDraft(null);
     setOriginalDraft(null);
-
-    // Close menu if open
-    setIsMenuOpen(false);
 
     try {
       let imageData = null;
@@ -415,120 +380,44 @@ const App: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 text-gray-900 font-sans relative">
-      
-      {/* Card type chooser: one centered layer above the app shell on every screen size. */}
-      {isMenuOpen && (
-        <div
-          className="studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-md sm:p-6"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Choose a card type"
-          onMouseDown={(event) => { if (event.target === event.currentTarget) setIsMenuOpen(false); }}
-        >
-          <section className="studio-modal-panel max-h-[calc(100dvh-1.5rem)] w-full max-w-4xl overflow-y-auto rounded-[26px] border border-white/80 bg-white shadow-[0_30px_100px_rgba(15,23,42,0.30)] sm:max-h-[calc(100dvh-3rem)]">
-            <header className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-slate-200/80 bg-white/95 px-4 py-4 backdrop-blur-xl sm:px-6">
-              <div>
-                <h2 className="text-xl font-black text-slate-950">Choose card type</h2>
-                <p className="mt-1 text-xs font-semibold text-slate-500">Select the output you want to generate. Card template designs remain unchanged.</p>
-              </div>
-              <button type="button" onClick={() => setIsMenuOpen(false)} className="shrink-0 rounded-full bg-slate-100 p-2.5 text-slate-600 transition hover:bg-slate-200" aria-label="Close card type chooser">
-                <XMarkIcon className="h-5 w-5" />
-              </button>
-            </header>
-
-            <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2 sm:gap-3 sm:p-6 lg:grid-cols-3">
-              {modes.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => selectMode(item.id as FlashcardType)}
-                  className={`flex min-h-24 items-center gap-3 rounded-2xl border p-4 text-left transition ${mode === item.id ? 'border-indigo-300 bg-gradient-to-br from-indigo-50 to-violet-50 text-indigo-800 shadow-sm' : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-200 hover:bg-slate-50'}`}
-                >
-                  <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${mode === item.id ? 'bg-white text-indigo-600 shadow-sm' : 'bg-slate-100 text-slate-500'}`}>
-                    <item.icon className="h-6 w-6" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block text-sm font-extrabold">{item.label}</span>
-                    <span className="mt-1 block text-[11px] font-semibold leading-snug text-slate-400">{item.desc}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-
-            <footer className="sticky bottom-0 flex flex-col gap-3 border-t border-slate-200/80 bg-slate-50/95 px-4 py-3 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between sm:px-6">
-              <p className="text-xs font-semibold text-slate-500">API credentials and watermark are managed once in Settings.</p>
-              <button type="button" onClick={() => { setIsMenuOpen(false); window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'api' })); }} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-extrabold text-indigo-700 shadow-sm">
-                Open API Settings
-              </button>
-            </footer>
-          </section>
-        </div>
-      )}
-
+    <div className="ink-generator-page min-h-screen font-sans relative">
       {/* 3. MAIN CONTENT */}
-      <div className="mx-auto flex max-w-5xl flex-col gap-6 px-3 py-5 sm:px-5 sm:py-7">
+      <div className="mx-auto flex max-w-5xl flex-col gap-5 px-2 py-2 sm:px-5 sm:py-5">
 
             {/* INPUT SECTION */}
             <div className="flex flex-col gap-3">
-                <section className="ink-generator-compose border-b-2 border-[#1b1a18] pb-4">
-                  <div className="flex items-start justify-between gap-4 border-b-2 border-[#1b1a18] pb-4">
-                    <div>
-                      <h2 className="text-2xl font-black tracking-tight text-[#171411]">Create card</h2>
-                      <p className="mt-1 text-sm font-semibold text-[#6e6256]">Text, image, or official source</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsMenuOpen(true)}
-                      className="shrink-0 border-2 border-[#1b1a18] bg-[#fffaf0] px-4 py-3 text-sm font-black text-[#171411]"
-                      aria-label="Choose card type"
-                    >
-                      Card type
-                    </button>
-                  </div>
-
-                  <div className="ink-quick-card-types mt-4 grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-4" aria-label="Quick card types">
-                    {quickModes.map((item) => {
-                      const selected = mode === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => selectMode(item.id as FlashcardType)}
-                          aria-pressed={selected}
-                          className={`border-b-2 px-2 py-3 text-left text-sm font-black ${selected ? 'border-[#e5523b] text-[#b93625]' : 'border-[#8d8174] text-[#4f463e]'}`}
-                        >
-                          {item.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {!quickModes.some((item) => item.id === mode) && (
-                    <div className="mt-3 border-l-4 border-[#e5523b] bg-[#fffaf0] px-3 py-2 text-xs font-black text-[#4f463e]">
-                      Selected: {currentModeInfo?.label || mode}
-                    </div>
-                  )}
+                <section className="ink-generator-compose">
+                  <label htmlFor="card-type-select" className="ink-field-label">Card type</label>
+                  <select
+                    id="card-type-select"
+                    value={mode}
+                    onChange={(event) => selectMode(event.target.value as FlashcardType)}
+                    className="ink-card-type-select"
+                    aria-describedby="card-type-description"
+                  >
+                    {modes.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                  </select>
+                  <p id="card-type-description" className="ink-card-type-description">{currentModeInfo?.desc}</p>
                 </section>
 
                 {/* QUESTION NUMBER INPUT (Line Mode AND Explain Line Mode AND Simple Line Mode) */}
                 {(mode === 'line' || mode === 'explain_line' || mode === 'simple_line') && (
-                    <div className="flex items-center gap-3 bg-white p-3 rounded-2xl border-2 border-gray-100 shadow-sm">
-                        <span className="text-sm font-bold text-indigo-600 uppercase pl-1">Question No:</span>
+                    <div className="ink-question-number flex items-center gap-3 p-3">
+                        <span className="pl-1 text-sm font-bold uppercase">Question No:</span>
                         <input 
                             type="text"
                             inputMode="numeric"
                             value={questionNumber}
                             onChange={(e) => setQuestionNumber(e.target.value)}
                             placeholder="#"
-                            className="w-16 p-2 bg-indigo-50 border border-indigo-200 rounded-lg text-center font-bold text-indigo-900 focus:outline-none focus:ring-2 focus:ring-indigo-300"
+                            className="w-16 p-2 text-center font-bold focus:outline-none"
                         />
                     </div>
                 )}
 
                 <div className="relative group">
                     <textarea 
-                        className="w-full p-4 pr-12 rounded-2xl border-2 border-gray-100 bg-white focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 transition-all text-lg leading-relaxed shadow-sm font-noto"
+                        className="ink-generator-input w-full p-4 pr-14 text-lg leading-relaxed font-noto"
                         rows={4}
                         placeholder={mode === 'motivation' ? "Leave empty for random, or type a topic..." : mode === 'image_enhance' ? "Describe desired style (Optional)..." : "Enter Korean text or Question..."}
                         value={input}
@@ -541,7 +430,8 @@ const App: React.FC = () => {
                             <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleFileChange} />
                             <button 
                                 onClick={() => fileInputRef.current?.click()}
-                                className={`p-2 rounded-full transition-all ${selectedFile ? 'bg-indigo-100 text-indigo-600' : 'bg-white text-gray-400 border border-gray-200'}`}
+                                className={`ink-attach-button p-2 transition-all ${selectedFile ? 'is-selected' : ''}`}
+                                aria-label="Attach source image"
                             >
                                 <PaperClipIcon className="w-6 h-6" />
                             </button>
@@ -552,9 +442,9 @@ const App: React.FC = () => {
 
             {/* Image Preview */}
             {imagePreview && (
-                <div className="relative rounded-2xl overflow-hidden border-2 border-indigo-100 h-40">
+                <div className="ink-image-preview relative overflow-hidden h-40">
                     <img src={imagePreview} alt="Preview" className="w-full h-full object-cover" />
-                    <button onClick={clearFile} className="absolute top-2 right-2 bg-black/50 text-white p-1 rounded-full">
+                    <button onClick={clearFile} className="absolute top-2 right-2 bg-black/50 text-white p-1 rounded-full" aria-label="Remove attached image">
                         <XMarkIcon className="w-4 h-4" />
                     </button>
                 </div>
@@ -563,13 +453,12 @@ const App: React.FC = () => {
             {/* GENERATE BTN */}
             <button 
                 onClick={loading ? cancelGeneration : handleGenerate}
-                className={`w-full py-4 rounded-2xl font-bold text-lg shadow-xl shadow-indigo-200 transition-all flex items-center justify-center gap-3
-                    ${loading ? 'border-2 border-rose-600 bg-transparent text-rose-700' : 'bg-slate-950 text-white active:scale-95 hover:bg-[#e5523b] hover:text-slate-950'}`}
+                className={`ink-generate-button w-full py-4 font-bold text-lg transition-all flex items-center justify-center gap-3 ${loading ? 'is-cancelling' : ''}`}
             >
                 {loading ? "Cancel generation" : (
                     <>
                        <SparklesIcon className="w-6 h-6" />
-                       {mode === 'explanation' || mode === 'explain_line' || mode === 'traditional' || mode === 'grammar' || mode === 'grammar_comparison' ? "Analyze & Draft" : "Generate Card"}
+                       Generate {currentModeInfo?.label || 'Card'}
                     </>
                 )}
             </button>
