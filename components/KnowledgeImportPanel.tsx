@@ -6,7 +6,7 @@ import { getProviderSettings } from '../services/appSettingsService';
 
 const chapters = Array.from({ length: 60 }, (_, index) => index + 1);
 
-export const KnowledgeImportPanel: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+export const KnowledgeImportPanel: React.FC<{ embedded?: boolean; hideHeader?: boolean }> = ({ embedded = false, hideHeader = false }) => {
   const [open, setOpen] = useState(false);
   const [chapter, setChapter] = useState(1);
   const [sourceText, setSourceText] = useState('');
@@ -70,7 +70,7 @@ export const KnowledgeImportPanel: React.FC<{ embedded?: boolean }> = ({ embedde
   return (
     <div className={embedded ? 'studio-workspace-page' : 'studio-modal-layer fixed inset-0 z-[120] flex items-center justify-center overflow-hidden bg-slate-950/45 p-2 backdrop-blur-md sm:p-5'} role={embedded ? 'region' : 'dialog'} aria-modal={embedded ? undefined : true} aria-label="Knowledge Import" onMouseDown={(event) => { if (!embedded && event.target === event.currentTarget && !busy) setOpen(false); }}>
       <div className={embedded ? 'studio-workspace-panel w-full max-w-4xl overflow-hidden rounded-[28px] border border-white/80 bg-white/95 p-4 sm:p-6' : 'studio-modal-panel max-h-[calc(100dvh-1rem)] w-full max-w-2xl overflow-y-auto rounded-[28px] border border-white/80 bg-white/95 p-4 shadow-[0_30px_100px_rgba(15,23,42,0.22)] backdrop-blur-2xl sm:max-h-[calc(100dvh-2.5rem)] sm:p-5'}>
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 pb-4">
+        {!hideHeader && <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 pb-4">
           <div>
             <div className="flex items-center gap-2 text-xl font-black text-slate-950"><BookOpenIcon className="h-6 w-6 text-amber-600" /> Knowledge Bank Import</div>
             <div className="mt-1 text-xs font-semibold text-slate-500">Text/photo → faithful extraction → GLM/Gemini → QA → Supabase</div>
@@ -78,7 +78,7 @@ export const KnowledgeImportPanel: React.FC<{ embedded?: boolean }> = ({ embedde
           {!embedded && <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600 transition hover:bg-slate-200">
             <XMarkIcon className="h-5 w-5" />
           </button>}
-        </div>
+        </div>}
 
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <div>

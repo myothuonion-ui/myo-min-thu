@@ -5,9 +5,10 @@ import { ResponsiveCardPreview } from './ResponsiveCardPreview';
 import { CardFitGuard, type CardFitState } from './CardFitGuard';
 import { regenerateListeningAudio } from '../services/listeningService';
 import { getProviderSettings } from '../services/appSettingsService';
+import { validateFlashcardContent } from '../services/generationValidationService';
 
 const hiddenKeys = new Set([
-  'type', 'logo', 'logo_settings', 'image', 'image_settings', 'audio_base64',
+  'type', 'id', 'logo', 'logo_settings', 'image', 'image_settings', 'audio_base64',
   'audio_mime_type', 'tts_model', 'tts_voice', 'image_error',
 ]);
 
@@ -48,10 +49,18 @@ const FieldEditor: React.FC<FieldEditorProps> = ({ fieldKey, value, path, draft,
   if (typeof value === 'string') {
     const multiline = value.length > 70 || /passage|explanation|context|usage|transcript|quote|question_text|meaning/.test(fieldKey);
     const options = fieldKey === 'speaker_mode' ? ['single', 'double'] : fieldKey === 'listening_type' ? ['single_statement', 'question_response', 'dialogue'] : null;
+    const answerOptions = fieldKey === 'correct_answer' && Array.isArray((draft as any).options)
+      ? (draft as any).options.map((option: any) => String(option?.text ?? option ?? '')).filter(Boolean)
+      : null;
     return (
       <label className="block">
         <span className="mb-1.5 block text-[10px] font-black uppercase tracking-[0.13em] text-slate-500">{labelFor(fieldKey)}</span>
-        {options ? (
+        {answerOptions && answerOptions.length > 0 ? (
+          <select value={value} onChange={(event) => update(event.target.value)} className={inputClass}>
+            {!answerOptions.includes(value) && <option value={value}>Invalid current answer — choose one</option>}
+            {answerOptions.map((option: string, index: number) => <option key={`${index}-${option}`} value={option}>{index + 1}. {option}</option>)}
+          </select>
+        ) : options ? (
           <select value={value} onChange={(event) => update(event.target.value)} className={inputClass}>
             {options.map((option) => <option key={option} value={option}>{labelFor(option)}</option>)}
           </select>
@@ -124,6 +133,7 @@ export const UnifiedCardEditor: React.FC<UnifiedCardEditorProps> = ({ draft, ori
   const [fit, setFit] = useState<CardFitState>('checking');
   const [audioBusy, setAudioBusy] = useState(false);
   const [audioMessage, setAudioMessage] = useState<string | null>(null);
+  const quality = useMemo(() => validateFlashcardContent(draft), [draft]);
   const sourceLabel = useMemo(() => {
     const source = draft as any;
     if (source.source_mode !== 'database') return 'Generated working copy';
@@ -176,7 +186,7 @@ export const UnifiedCardEditor: React.FC<UnifiedCardEditorProps> = ({ draft, ori
             {Object.entries(draft as any).map(([key, value]) => <FieldEditor key={key} fieldKey={key} value={value} path={[key]} draft={draft} onChange={updateDraft} />)}
             {draft.type === 'listening' && (
               <div className="rounded-2xl border border-violet-100 bg-violet-50 p-3">
-                <button type="button" onClick={regenerateAudio} disabled={audioBusy} className="w-full rounded-xl bg-violet-600 px-4 py-3 text-xs font-extrabold text-white disabled:bg-slate-300">{audioBusy ? 'Regenerating audio…' : 'Regenerate Audio with Saved Voices'}</button>
+                <button type="button" onClick={regenerateAudio} disabled={audioBusy || quality.errors.length > 0} className="w-full rounded-xl bg-violet-600 px-4 py-3 text-xs font-extrabold text-white disabled:bg-slate-300">{audioBusy ? 'Generating audio…' : draft.audio_base64 ? 'Regenerate Audio with Saved Voices' : 'Generate Audio with Saved Voices'}</button>
                 {audioMessage && <div className="mt-2 text-xs font-bold leading-relaxed text-violet-900">{audioMessage}</div>}
               </div>
             )}
@@ -184,6 +194,10 @@ export const UnifiedCardEditor: React.FC<UnifiedCardEditorProps> = ({ draft, ori
         </div>
 
         <div className={`${mobileTab === 'edit' ? 'hidden lg:block' : 'block'} min-w-0 bg-slate-50/70 p-3 sm:p-5`}>
+          <div className={`mb-3 border-l-4 p-3 text-xs font-bold ${quality.errors.length > 0 ? 'border-rose-600 bg-rose-50 text-rose-800' : quality.warnings.length > 0 ? 'border-amber-500 bg-amber-50 text-amber-800' : 'border-emerald-600 bg-emerald-50 text-emerald-800'}`}>
+            <div className="font-black">{quality.errors.length > 0 ? 'Question quality check failed' : quality.warnings.length > 0 ? 'Question is valid; review length warnings' : 'Question quality check passed'}</div>
+            {[...quality.errors, ...quality.warnings].slice(0, 4).map((issue) => <div key={issue} className="mt-1">• {issue}</div>)}
+          </div>
           <CardFitGuard content={draft} onChange={setFit} />
           <div className="mt-3"><ResponsiveCardPreview content={draft} /></div>
         </div>
@@ -192,7 +206,7 @@ export const UnifiedCardEditor: React.FC<UnifiedCardEditorProps> = ({ draft, ori
       <footer className="grid gap-2 border-t border-slate-100 bg-white p-4 sm:grid-cols-[auto_auto_1fr] sm:px-6">
         <button type="button" onClick={() => onChange(clone(original))} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs font-extrabold text-slate-700"><ArrowPathIcon className="h-4 w-4" /> Reset source</button>
         <button type="button" onClick={onCancel} className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs font-extrabold text-slate-500">Cancel</button>
-        <button type="button" onClick={onFinalize} disabled={fit === 'checking' || fit === 'overflow'} className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-3 text-sm font-extrabold text-white shadow-lg shadow-indigo-500/15 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"><SparklesIcon className="h-5 w-5" /> {fit === 'overflow' ? 'Shorten text to continue' : fit === 'checking' ? 'Checking card fit…' : 'Render Final Card'}</button>
+        <button type="button" onClick={onFinalize} disabled={fit === 'checking' || fit === 'overflow' || quality.errors.length > 0} className="flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-3 text-sm font-extrabold text-white shadow-lg shadow-indigo-500/15 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"><SparklesIcon className="h-5 w-5" /> {quality.errors.length > 0 ? 'Fix question quality to continue' : fit === 'overflow' ? 'Shorten text to continue' : fit === 'checking' ? 'Checking card fit…' : 'Render Final Card'}</button>
       </footer>
     </section>
   );

@@ -47,8 +47,14 @@ test('primary navigation uses full-page workspaces and keeps only secondary dial
     assert.match(content, /role="dialog"/);
   }
   const shell = read('index.tsx');
-  assert.match(shell, /<DatabaseSourcePanel embedded \/>/);
+  const library = read('components/LibraryWorkspace.tsx');
+  const navigation = read('components/PremiumWorkspaceShell.tsx');
+  assert.match(shell, /<LibraryWorkspace tab=\{libraryTab\}/);
+  assert.match(library, /<DatabaseSourcePanel embedded hideHeader \/>/);
+  assert.match(library, /<KnowledgeImportPanel embedded hideHeader \/>/);
   assert.match(shell, /<AppSettingsPanel embedded \/>/);
+  assert.match(navigation, /data-ui-design="ink-studio"/);
+  assert.match(navigation, /Official data · Chapter 1–60/);
   assert.match(read('premium-shell.css'), /\.studio-workspace-page/);
 });
 
@@ -84,6 +90,21 @@ test('all generated and database cards enter the editable fit-checked working co
   assert.match(editor, /Shorten text to continue/);
   assert.match(fit, /overflow/);
   assert.match(fit, /querySelectorAll\('\*'\)/);
+  assert.match(fit, /node\.scrollWidth > node\.clientWidth/);
+});
+
+test('question quality gate and Listening approval flow are deterministic and recoverable', () => {
+  const validation = read('services/generationValidationService.ts');
+  const listeningService = read('services/listeningService.ts');
+  const listeningPanel = read('components/ListeningGeneratorPanel.tsx');
+  const settings = read('components/AppSettingsPanel.tsx');
+  assert.match(validation, /Exactly four answer choices are required/);
+  assert.match(validation, /Correct answer must match exactly one answer choice/);
+  assert.match(listeningService, /options: \{ includeAudio\?: boolean \} = \{\}/);
+  assert.match(listeningService, /generateListeningVoiceSample/);
+  assert.match(listeningPanel, /Generate editable draft/);
+  assert.match(listeningPanel, /Cancel generation/);
+  assert.match(settings, /Generate voice sample/);
 });
 
 test('Android shell bundles web assets and keeps native runtime bridges intact', () => {

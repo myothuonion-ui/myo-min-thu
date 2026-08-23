@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import { ListeningData } from '../types';
 import type { LogEntry } from './geminiService';
 import { getListeningVoiceSettings } from './appSettingsService';
+import { assertValidGeneratedContent } from './generationValidationService';
 
 const TEXT_MODELS = ['gemini-3.7-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview'];
 const TTS_MODEL = 'gemini-3.1-flash-tts-preview';
@@ -128,6 +129,37 @@ export async function regenerateListeningAudio(content: ListeningData, geminiApi
   };
 }
 
+export async function generateListeningVoiceSample(
+  text: string,
+  speakerMode: 'single' | 'double',
+  geminiApiKey: string,
+): Promise<{ audioBase64: string; audioMimeType: 'audio/wav'; voiceLabel: string }> {
+  const geminiKey = sanitizeKey(geminiApiKey);
+  if (!geminiKey) throw new Error('Save your Gemini API key in Settings first.');
+  const cleanText = text.trim();
+  if (!cleanText) throw new Error('Enter Korean sample text first.');
+  const transcript = speakerMode === 'double'
+    ? (/^(Man|Woman):/m.test(cleanText) ? cleanText : `Man: ${cleanText}\nWoman: 네, 알겠습니다.`)
+    : cleanText.replace(/^(Man|Woman):\s*/gm, '');
+  const sample: ListeningData = {
+    type: 'listening',
+    title: 'Voice sample',
+    listening_type: speakerMode === 'double' ? 'dialogue' : 'single_statement',
+    speaker_mode: speakerMode,
+    transcript_kr: transcript,
+    question_text: 'Voice sample',
+    options: [1, 2, 3, 4].map((id) => ({ id, text: String(id) })),
+    correct_answer: '1',
+    explanation_mm: 'အသံစမ်းသပ်မှု',
+  };
+  const voices = getListeningVoiceSettings();
+  return {
+    audioBase64: await generateTts(geminiKey, sample),
+    audioMimeType: 'audio/wav',
+    voiceLabel: speakerMode === 'double' ? `${voices.manVoice} + ${voices.womanVoice}` : voices.singleVoice,
+  };
+}
+
 const LISTENING_SCHEMA = `{
   "type": "listening",
   "title": "다음을 듣고 물음에 답하십시오.",
@@ -152,6 +184,7 @@ export async function generateListeningContent(
   geminiApiKey: string,
   glmApiKey?: string,
   onProgress?: (log: LogEntry) => void,
+  options: { includeAudio?: boolean } = {},
 ): Promise<ListeningData> {
   const geminiKey = sanitizeKey(geminiApiKey);
   const glmKey = sanitizeKey(glmApiKey);
@@ -239,9 +272,9 @@ ${LISTENING_SCHEMA}`;
 
   parsed.type = 'listening';
   parsed.options = (parsed.options || []).slice(0, 4).map((option: any, index: number) => ({ id: index + 1, text: String(option?.text ?? option ?? '') }));
-  if (parsed.options.length !== 4) throw new Error('Listening generator did not return four options.');
+  assertValidGeneratedContent(parsed);
 
-  try {
+  if (options.includeAudio) try {
     log('Generating Audio', 'Gemini TTS', 'running');
     parsed.audio_base64 = await generateTts(geminiKey, parsed);
     parsed.audio_mime_type = 'audio/wav';

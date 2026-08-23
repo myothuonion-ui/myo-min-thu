@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowPathIcon,
   CircleStackIcon,
@@ -31,7 +31,7 @@ const skills: { id: DatabaseGenerationSkill; label: string }[] = [
 
 type SourceView = 'official' | 'generator';
 
-export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+export const DatabaseSourcePanel: React.FC<{ embedded?: boolean; hideHeader?: boolean }> = ({ embedded = false, hideHeader = false }) => {
   const [open, setOpen] = useState(false);
   const [sourceView, setSourceView] = useState<SourceView>('official');
   const [chapter, setChapter] = useState(1);
@@ -44,6 +44,7 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [generated, setGenerated] = useState<FlashcardContent | null>(null);
+  const generationRun = useRef(0);
 
   useEffect(() => {
     const handleOpen = () => setOpen(true);
@@ -107,6 +108,7 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
 
   const generate = async () => {
     if (generating) return;
+    const run = ++generationRun.current;
     setGenerating(true);
     setMessage(null);
     setLogs([]);
@@ -122,13 +124,14 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
       }
 
       let result: FlashcardContent;
+      const reportProgress = (entry: LogEntry) => { if (run === generationRun.current) addLog(entry); };
       if (skill === 'listening') {
         result = await generateListeningContent(
           freshContext.generationContext,
           null,
           settings.geminiApiKey,
           settings.glmApiKey,
-          addLog,
+          reportProgress,
         );
       } else {
         result = await generateFlashcardContent(
@@ -140,7 +143,7 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
           settings.glmApiKey,
           settings.cloudflareAccountId,
           settings.cloudflareApiToken,
-          addLog,
+          reportProgress,
         );
       }
 
@@ -151,13 +154,22 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
         source_textbook_page_count: freshContext.textbookPageCount,
         source_chapter_title: freshContext.chapter.title_ko,
       });
+      if (run !== generationRun.current) return;
       loadContent(result);
       setMessage(`Generated from Chapter ${chapter} Official Data. Review the preview or save it in Content Bank.`);
     } catch (error: any) {
+      if (run !== generationRun.current) return;
       setMessage(error?.message || 'Generator Input failed.');
     } finally {
-      setGenerating(false);
+      if (run === generationRun.current) setGenerating(false);
     }
+  };
+
+  const cancelGeneration = () => {
+    generationRun.current += 1;
+    setGenerating(false);
+    setLogs([]);
+    setMessage('Generation cancelled. Chapter and skill selections were kept.');
   };
 
   const loadContent = (content: FlashcardContent) => {
@@ -201,7 +213,7 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
       onMouseDown={(event) => { if (event.target === event.currentTarget && !generating) setOpen(false); }}
     >
       <section className={embedded ? 'studio-workspace-panel flex w-full max-w-6xl flex-col overflow-hidden rounded-[26px] border border-white/80 bg-white/95' : 'studio-modal-panel flex max-h-[calc(100dvh-1rem)] w-full max-w-6xl flex-col overflow-hidden rounded-[26px] border border-white/80 bg-white/95 shadow-[0_30px_110px_rgba(15,23,42,0.30)] sm:max-h-[calc(100dvh-2.5rem)]'}>
-        <header className="z-20 flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/95 px-4 py-4 backdrop-blur-xl sm:px-6">
+        {!hideHeader && <header className="z-20 flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/95 px-4 py-4 backdrop-blur-xl sm:px-6">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xl font-black text-slate-950">
               <CircleStackIcon className="h-6 w-6 shrink-0 text-cyan-700" />
@@ -212,7 +224,7 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
           {!embedded && <button type="button" onClick={() => !generating && setOpen(false)} disabled={generating} className="shrink-0 rounded-full bg-slate-100 p-2.5 text-slate-600 transition hover:bg-slate-200 disabled:opacity-40" aria-label="Close DB Source">
             <XMarkIcon className="h-5 w-5" />
           </button>}
-        </header>
+        </header>}
 
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-6">
           <div className="grid grid-cols-2 gap-2 rounded-2xl bg-slate-100 p-1.5">
@@ -338,9 +350,9 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
                   </div>
                 </div>
 
-                <button type="button" onClick={generate} disabled={loading || generating || !context?.ready} className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-700 via-cyan-600 to-indigo-600 px-5 py-4 text-sm font-extrabold text-white shadow-lg shadow-cyan-700/10 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none">
+                <button type="button" onClick={generating ? cancelGeneration : generate} disabled={loading || (!generating && !context?.ready)} className={`mt-4 flex w-full items-center justify-center gap-2 px-5 py-4 text-sm font-extrabold ${generating ? 'border-2 border-rose-600 bg-transparent text-rose-700' : 'bg-slate-950 text-white disabled:cursor-not-allowed disabled:bg-slate-300'}`}>
                   <SparklesIcon className={`h-5 w-5 ${generating ? 'animate-pulse' : ''}`} />
-                  {generating ? 'Generating…' : `Generate ${skills.find((item) => item.id === skill)?.label}`}
+                  {generating ? 'Cancel generation' : `Generate ${skills.find((item) => item.id === skill)?.label}`}
                 </button>
 
                 {logs.length > 0 && (
