@@ -18,6 +18,24 @@ export interface ChapterContextResult {
     section_name?: string | null;
   };
   skill: DatabaseGenerationSkill;
+  textbookPageCount: number;
+  textbookCharacterCount: number;
+  textbookSections: Record<string, number>;
+  textbookPages: Array<{
+    document_id: string;
+    chapter_number: number;
+    page_in_chapter: number;
+    printed_page_number: number;
+    section_type: string;
+    content_text: string;
+    text_char_count: number;
+    hangul_char_count: number;
+    extraction_method: string;
+    source_asset_url: string;
+    source_asset_sha256: string;
+    metadata: Record<string, unknown>;
+  }>;
+  hasFullText: boolean;
   knowledgeCount: number;
   typeCounts: Record<string, number>;
   items: any[];
