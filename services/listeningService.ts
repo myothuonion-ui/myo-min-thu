@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import { ListeningData } from '../types';
 import type { LogEntry } from './geminiService';
+import { getListeningVoiceSettings } from './appSettingsService';
 
 const TEXT_MODELS = ['gemini-3.7-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview'];
 const TTS_MODEL = 'gemini-3.1-flash-tts-preview';
@@ -84,20 +85,21 @@ function pcmToWavBase64(pcmBase64: string, sampleRate = 24000, channels = 1, bit
 async function generateTts(apiKey: string, content: ListeningData): Promise<string> {
   const ai = new GoogleGenAI({ apiKey });
   const isDouble = content.speaker_mode === 'double';
+  const voices = getListeningVoiceSettings();
   const ttsInput = isDouble
-    ? `Read this Korean EPS-TOPIK dialogue naturally. Do not read the speaker labels aloud. Keep a normal test-listening pace.\n\n${content.transcript_kr}`
-    : `Read the following Korean EPS-TOPIK listening text naturally at a clear, normal test pace.\n\n${content.transcript_kr}`;
+    ? `${voices.direction} Read this Korean EPS-TOPIK dialogue naturally. Do not read the speaker labels aloud.\n\n${content.transcript_kr}`
+    : `${voices.direction} Read the following Korean EPS-TOPIK listening text naturally.\n\n${content.transcript_kr}`;
 
   const speechConfig: any = isDouble
     ? {
         multiSpeakerVoiceConfig: {
           speakerVoiceConfigs: [
-            { speaker: 'Man', voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } } },
-            { speaker: 'Woman', voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } },
+            { speaker: 'Man', voiceConfig: { prebuiltVoiceConfig: { voiceName: voices.manVoice } } },
+            { speaker: 'Woman', voiceConfig: { prebuiltVoiceConfig: { voiceName: voices.womanVoice } } },
           ],
         },
       }
-    : { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } };
+    : { voiceConfig: { prebuiltVoiceConfig: { voiceName: voices.singleVoice } } };
 
   const response = await ai.models.generateContent({
     model: TTS_MODEL,
@@ -111,6 +113,19 @@ async function generateTts(apiKey: string, content: ListeningData): Promise<stri
   const pcmBase64 = response?.candidates?.[0]?.content?.parts?.find((part: any) => part?.inlineData?.data)?.inlineData?.data;
   if (!pcmBase64) throw new Error('Gemini TTS returned no audio data.');
   return pcmToWavBase64(pcmBase64);
+}
+
+export async function regenerateListeningAudio(content: ListeningData, geminiApiKey: string): Promise<ListeningData> {
+  const geminiKey = sanitizeKey(geminiApiKey);
+  if (!geminiKey) throw new Error('Save your Gemini API key in Settings first.');
+  const voices = getListeningVoiceSettings();
+  return {
+    ...content,
+    audio_base64: await generateTts(geminiKey, content),
+    audio_mime_type: 'audio/wav',
+    tts_model: TTS_MODEL,
+    tts_voice: content.speaker_mode === 'double' ? `${voices.manVoice} + ${voices.womanVoice}` : voices.singleVoice,
+  };
 }
 
 const LISTENING_SCHEMA = `{
@@ -157,7 +172,9 @@ export async function generateListeningContent(
     normalized = `User instruction: ${sourceInput}\nExtracted source: ${extracted}`;
   }
 
-  if (!normalized) throw new Error('Enter source text or attach an image.');
+  if (!normalized) {
+    normalized = 'FULL AUTO: Create one original practical EPS-TOPIK listening item. Randomly choose a common daily-life, workplace, safety, transport, shopping, housing, or public-service situation suitable for Myanmar EPS learners.';
+  }
 
   const brainPrompt = `You are a master EPS-TOPIK listening-question writer for Myanmar learners.
 Create ONE original, realistic EPS-TOPIK listening question based only on the supplied source concepts.
@@ -168,6 +185,7 @@ For double-speaker dialogue, transcript_kr MUST label every turn with exactly "M
 For single-speaker audio, do not use speaker labels.
 Myanmar explanation must be natural and clear.
 Internally solve the question and rewrite it if two options are plausible.
+Keep transcript_kr under 500 characters, each option under 90 characters, explanation_mm under 700 characters, and vocabulary at 6 items or fewer.
 
 SOURCE:
 ${normalized}
@@ -195,6 +213,7 @@ ${LISTENING_SCHEMA}`;
   const reviewPrompt = `You are the final EPS-TOPIK judge. Independently verify this listening item against the source.
 Fix Korean naturalness, grammar, answer uniqueness, distractor quality, and Myanmar explanation.
 Keep exactly four options. Keep transcript short enough for a realistic EPS-TOPIK listening item.
+Enforce transcript_kr under 500 characters, every option under 90 characters, explanation_mm under 700 characters, and vocabulary at 6 items or fewer.
 If speaker_mode is double, preserve exact Man:/Woman: labels. If single, remove labels.
 Return only valid JSON matching the schema.
 
@@ -227,7 +246,8 @@ ${LISTENING_SCHEMA}`;
     parsed.audio_base64 = await generateTts(geminiKey, parsed);
     parsed.audio_mime_type = 'audio/wav';
     parsed.tts_model = TTS_MODEL;
-    parsed.tts_voice = parsed.speaker_mode === 'double' ? 'Charon + Kore' : 'Kore';
+    const voices = getListeningVoiceSettings();
+    parsed.tts_voice = parsed.speaker_mode === 'double' ? `${voices.manVoice} + ${voices.womanVoice}` : voices.singleVoice;
     log('Generating Audio', 'Gemini TTS', 'done');
   } catch (error) {
     log('Generating Audio', 'Gemini TTS', 'error');
