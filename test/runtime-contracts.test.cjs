@@ -5,6 +5,7 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+const navigationOrder = (content) => [...content.matchAll(/\{ id: '([^']+)', label:/g)].map((match) => match[1]).join(',');
 
 test('branding and core web assets are bundled locally', () => {
   const sourceHtml = read('index.html');
@@ -40,12 +41,12 @@ test('primary navigation uses full-page workspaces and keeps only secondary dial
     assert.match(content, /studio-workspace-page/);
     assert.match(content, /role=\{embedded \? 'region' : 'dialog'\}/);
   }
-  for (const file of ['App.tsx', 'components/DesktopUpdatePanel.tsx']) {
-    const content = read(file);
-    assert.match(content, /studio-modal-layer/);
-    assert.match(content, /z-\[120\]/);
-    assert.match(content, /role="dialog"/);
-  }
+  const generator = read('App.tsx');
+  assert.doesNotMatch(generator, /studio-modal-layer|Choose a card type/);
+  const updater = read('components/DesktopUpdatePanel.tsx');
+  assert.match(updater, /studio-modal-layer/);
+  assert.match(updater, /z-\[120\]/);
+  assert.match(updater, /role="dialog"/);
   const shell = read('index.tsx');
   const library = read('components/LibraryWorkspace.tsx');
   const navigation = read('components/PremiumWorkspaceShell.tsx');
@@ -60,20 +61,25 @@ test('primary navigation uses full-page workspaces and keeps only secondary dial
   assert.match(read('premium-shell.css'), /\.studio-workspace-page/);
 });
 
-test('approved Ink Generator controls are inline and embedded Library owns one page scroll', () => {
+test('approved Generator dropdown, centered Create navigation, and Library page scroll are retained', () => {
   const app = read('App.tsx');
   const db = read('components/DatabaseSourcePanel.tsx');
   const css = read('premium-shell.css');
   assert.match(app, /ink-generator-compose/);
-  assert.match(app, /ink-quick-card-types/);
-  assert.match(app, /const quickModeOrder = \['vocab', 'grammar', 'reading', 'blank'\]/);
-  assert.match(app, /Card type/);
+  assert.match(app, /id="card-type-select"/);
+  assert.match(app, /<select[\s\S]*\{modes\.map/);
+  assert.doesNotMatch(app, /ink-quick-card-types|quickModeOrder|Choose card type/);
+  assert.match(navigationOrder(read('components/PremiumWorkspaceShell.tsx')), /^library,listening,generator,content,settings$/);
+  assert.doesNotMatch(read('components/PremiumWorkspaceShell.tsx'), /ink-appbar|<header/);
+  assert.match(css, /\.ink-nav-create/);
+  assert.match(css, /--ink-paper: #f7f2ea/);
+  assert.match(css, /--ink-red: #c8664a/);
   assert.doesNotMatch(app, /5-Line Custom Icon/);
   assert.match(db, /library-page-scroll-content/);
   assert.match(db, /embedded \? 'studio-workspace-panel flex w-full max-w-6xl flex-col overflow-visible/);
   assert.match(css, /\.ink-library \.library-page-scroll-content/);
   assert.match(css, /overflow: visible !important/);
-  assert.match(css, /padding: calc\(92px \+ env\(safe-area-inset-top\)\) 8px calc\(116px \+ env\(safe-area-inset-bottom\)\)/);
+  assert.match(css, /padding: calc\(18px \+ env\(safe-area-inset-top\)\) 8px calc\(116px \+ env\(safe-area-inset-bottom\)\)/);
 });
 
 test('DB Source exposes Official Data, Generator Input, filters, and secure load actions', () => {
