@@ -212,7 +212,7 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean; hideHeader?: bo
       aria-label="DB Source"
       onMouseDown={(event) => { if (event.target === event.currentTarget && !generating) setOpen(false); }}
     >
-      <section className={embedded ? 'studio-workspace-panel flex w-full max-w-6xl flex-col overflow-hidden rounded-[26px] border border-white/80 bg-white/95' : 'studio-modal-panel flex max-h-[calc(100dvh-1rem)] w-full max-w-6xl flex-col overflow-hidden rounded-[26px] border border-white/80 bg-white/95 shadow-[0_30px_110px_rgba(15,23,42,0.30)] sm:max-h-[calc(100dvh-2.5rem)]'}>
+      <section className={embedded ? 'studio-workspace-panel flex w-full max-w-6xl flex-col overflow-visible rounded-[26px] border border-white/80 bg-white/95' : 'studio-modal-panel flex max-h-[calc(100dvh-1rem)] w-full max-w-6xl flex-col overflow-hidden rounded-[26px] border border-white/80 bg-white/95 shadow-[0_30px_110px_rgba(15,23,42,0.30)] sm:max-h-[calc(100dvh-2.5rem)]'}>
         {!hideHeader && <header className="z-20 flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/95 px-4 py-4 backdrop-blur-xl sm:px-6">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xl font-black text-slate-950">
@@ -226,7 +226,7 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean; hideHeader?: bo
           </button>}
         </header>}
 
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-6">
+        <div className={embedded ? 'library-page-scroll-content p-3 pb-8 sm:p-6 sm:pb-10' : 'min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-6'}>
           <div className="grid grid-cols-2 gap-2 rounded-2xl bg-slate-100 p-1.5">
             <button type="button" onClick={() => { setSourceView('official'); setGenerated(null); }} className={`rounded-xl px-3 py-3 text-left transition sm:px-4 ${sourceView === 'official' ? 'bg-white text-cyan-800 shadow-sm' : 'text-slate-500'}`}>
               <span className="block text-sm font-black">Official Data</span>

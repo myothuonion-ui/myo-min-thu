@@ -107,6 +107,15 @@ const App: React.FC = () => {
     };
   }, [isMenuOpen]);
 
+  useEffect(() => {
+    const handleWorkspaceChanged = (event: Event) => {
+      const workspace = (event as CustomEvent<string>).detail;
+      if (workspace !== 'generator') setIsMenuOpen(false);
+    };
+    window.addEventListener('topik:workspace-changed', handleWorkspaceChanged as EventListener);
+    return () => window.removeEventListener('topik:workspace-changed', handleWorkspaceChanged as EventListener);
+  }, []);
+
   // --- MENU / MODES CONFIG ---
   const modes = [
     { id: 'vocab', label: 'Vocabulary', icon: BookOpenIcon, desc: 'Word, meaning & example' },
@@ -125,6 +134,19 @@ const App: React.FC = () => {
   ];
 
   const currentModeInfo = modes.find(m => m.id === mode);
+  const quickModeOrder = ['vocab', 'grammar', 'reading', 'blank'];
+  const quickModes = modes
+    .filter((item) => quickModeOrder.includes(item.id))
+    .sort((left, right) => quickModeOrder.indexOf(left.id) - quickModeOrder.indexOf(right.id));
+
+  const selectMode = (nextMode: FlashcardType) => {
+    setMode(nextMode);
+    setIsMenuOpen(false);
+    setData(null);
+    setExplanationDraft(null);
+    setOriginalDraft(null);
+    setError(null);
+  };
 
   // --- HELPERS ---
   const getCardDimensions = (type: string) => {
@@ -395,30 +417,6 @@ const App: React.FC = () => {
   return (
     <div className="min-h-screen bg-gray-50 text-gray-900 font-sans relative">
       
-      {/* 1. TOP BAR with Custom 5-Line Menu */}
-      <div className="sticky top-0 z-40 bg-white/80 backdrop-blur-md border-b border-gray-200 px-4 py-3 flex items-center justify-between">
-          <button 
-             onClick={() => setIsMenuOpen(true)}
-             aria-label="Choose card type"
-             className="p-2 hover:bg-gray-100 rounded-lg active:scale-95 transition-transform"
-          >
-             {/* 5-Line Custom Icon */}
-             <div className="flex flex-col gap-[3px] w-6">
-                <span className="h-[2px] bg-gray-800 w-full rounded-full"></span>
-                <span className="h-[2px] bg-gray-800 w-full rounded-full"></span>
-                <span className="h-[2px] bg-gray-800 w-full rounded-full"></span>
-                <span className="h-[2px] bg-gray-800 w-full rounded-full"></span>
-                <span className="h-[2px] bg-gray-800 w-full rounded-full"></span>
-             </div>
-          </button>
-          
-          <h1 className="text-lg font-bold bg-clip-text text-transparent bg-gradient-to-r from-indigo-600 to-purple-600">
-             {currentModeInfo?.label}
-          </h1>
-
-          <div className="w-8"></div> {/* Spacer for center alignment */}
-      </div>
-
       {/* Card type chooser: one centered layer above the app shell on every screen size. */}
       {isMenuOpen && (
         <div
@@ -444,13 +442,7 @@ const App: React.FC = () => {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setMode(item.id as FlashcardType);
-                    setIsMenuOpen(false);
-                    setData(null);
-                    setExplanationDraft(null);
-                    setOriginalDraft(null);
-                  }}
+                  onClick={() => selectMode(item.id as FlashcardType)}
                   className={`flex min-h-24 items-center gap-3 rounded-2xl border p-4 text-left transition ${mode === item.id ? 'border-indigo-300 bg-gradient-to-br from-indigo-50 to-violet-50 text-indigo-800 shadow-sm' : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-200 hover:bg-slate-50'}`}
                 >
                   <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${mode === item.id ? 'bg-white text-indigo-600 shadow-sm' : 'bg-slate-100 text-slate-500'}`}>
@@ -479,6 +471,46 @@ const App: React.FC = () => {
 
             {/* INPUT SECTION */}
             <div className="flex flex-col gap-3">
+                <section className="ink-generator-compose border-b-2 border-[#1b1a18] pb-4">
+                  <div className="flex items-start justify-between gap-4 border-b-2 border-[#1b1a18] pb-4">
+                    <div>
+                      <h2 className="text-2xl font-black tracking-tight text-[#171411]">Create card</h2>
+                      <p className="mt-1 text-sm font-semibold text-[#6e6256]">Text, image, or official source</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsMenuOpen(true)}
+                      className="shrink-0 border-2 border-[#1b1a18] bg-[#fffaf0] px-4 py-3 text-sm font-black text-[#171411]"
+                      aria-label="Choose card type"
+                    >
+                      Card type
+                    </button>
+                  </div>
+
+                  <div className="ink-quick-card-types mt-4 grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-4" aria-label="Quick card types">
+                    {quickModes.map((item) => {
+                      const selected = mode === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => selectMode(item.id as FlashcardType)}
+                          aria-pressed={selected}
+                          className={`border-b-2 px-2 py-3 text-left text-sm font-black ${selected ? 'border-[#e5523b] text-[#b93625]' : 'border-[#8d8174] text-[#4f463e]'}`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {!quickModes.some((item) => item.id === mode) && (
+                    <div className="mt-3 border-l-4 border-[#e5523b] bg-[#fffaf0] px-3 py-2 text-xs font-black text-[#4f463e]">
+                      Selected: {currentModeInfo?.label || mode}
+                    </div>
+                  )}
+                </section>
+
                 {/* QUESTION NUMBER INPUT (Line Mode AND Explain Line Mode AND Simple Line Mode) */}
                 {(mode === 'line' || mode === 'explain_line' || mode === 'simple_line') && (
                     <div className="flex items-center gap-3 bg-white p-3 rounded-2xl border-2 border-gray-100 shadow-sm">
