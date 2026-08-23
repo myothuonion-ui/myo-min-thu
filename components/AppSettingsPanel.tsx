@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowPathIcon,
   CheckCircleIcon,
   Cog6ToothIcon,
   EyeIcon,
@@ -241,9 +242,14 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                   <div className="text-xl font-black text-slate-900">Settings</div>
                   <div className="text-xs font-semibold text-slate-500">Account, API keys, listening voices and watermark</div>
                 </div>
-                {!embedded && <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600">
-                  <XMarkIcon className="h-5 w-5" />
-                </button>}
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-updates'))} className="rounded-xl border border-slate-200 bg-white p-2 text-slate-600" aria-label="App updates" title="App updates">
+                    <ArrowPathIcon className="h-5 w-5" />
+                  </button>
+                  {!embedded && <button type="button" onClick={() => setOpen(false)} className="rounded-full bg-slate-100 p-2 text-slate-600">
+                    <XMarkIcon className="h-5 w-5" />
+                  </button>}
+                </div>
               </div>
 
               <div className="mt-4 grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1 sm:gap-2">
