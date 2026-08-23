@@ -27,6 +27,8 @@ import {
   saveProviderSettings,
   saveWatermarkSettings,
   getListeningVoiceSettings,
+  DEFAULT_NVIDIA_MODEL,
+  NVIDIA_API_BASE_URL,
   saveListeningVoiceSettings,
   type ListeningVoiceSettings,
   type WatermarkSettings,
@@ -56,6 +58,9 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
 
   const [geminiKey, setGeminiKey] = useState('');
   const [glmKey, setGlmKey] = useState('');
+  const [nvidiaModel, setNvidiaModel] = useState(DEFAULT_NVIDIA_MODEL);
+  const [nvidiaModels, setNvidiaModels] = useState<string[]>([DEFAULT_NVIDIA_MODEL]);
+  const [nvidiaModelsBusy, setNvidiaModelsBusy] = useState(false);
   const [cfAccountId, setCfAccountId] = useState('');
   const [cfToken, setCfToken] = useState('');
   const [showGemini, setShowGemini] = useState(false);
@@ -87,6 +92,8 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
     const savedWatermark = getWatermarkSettings();
     setGeminiKey(provider.geminiApiKey);
     setGlmKey(provider.glmApiKey);
+    setNvidiaModel(provider.nvidiaModel);
+    setNvidiaModels((current) => Array.from(new Set([provider.nvidiaModel, ...current])).filter(Boolean));
     setCfAccountId(provider.cloudflareAccountId);
     setCfToken(provider.cloudflareApiToken);
     setLogo(savedWatermark.logo);
@@ -121,10 +128,34 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
     saveProviderSettings({
       geminiApiKey: geminiKey,
       glmApiKey: glmKey,
+      nvidiaModel,
       cloudflareAccountId: cfAccountId,
       cloudflareApiToken: cfToken,
     });
     setMessage('API settings saved.');
+  };
+
+  const loadNvidiaModels = async () => {
+    if (nvidiaModelsBusy) return;
+    setNvidiaModelsBusy(true);
+    setMessage(null);
+    try {
+      const response = await fetch('/api/nvidia-models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: glmKey.trim() }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data?.error || `NVIDIA model list failed (${response.status})`);
+      const models = Array.isArray(data?.models) ? data.models.filter((item: unknown): item is string => typeof item === 'string') : [];
+      if (!models.length) throw new Error('NVIDIA returned no available models.');
+      setNvidiaModels(Array.from(new Set([nvidiaModel, ...models])).filter(Boolean));
+      setMessage(`Loaded ${models.length} NVIDIA models. Choose one, then save API settings.`);
+    } catch (error: any) {
+      setMessage(error?.message || 'Unable to load NVIDIA models.');
+    } finally {
+      setNvidiaModelsBusy(false);
+    }
   };
 
   const saveWatermark = () => {
@@ -310,7 +341,24 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
               {section === 'api' && (
                 <div className="space-y-4">
                   <SecretField label="Gemini API Key" value={geminiKey} onChange={setGeminiKey} visible={showGemini} onToggle={() => setShowGemini((v) => !v)} placeholder="Gemini API key" />
-                  <SecretField label="NVIDIA / GLM-5.2 Key" value={glmKey} onChange={setGlmKey} visible={showGlm} onToggle={() => setShowGlm((v) => !v)} placeholder="nvapi-..." />
+                  <SecretField label="NVIDIA API Key" value={glmKey} onChange={setGlmKey} visible={showGlm} onToggle={() => setShowGlm((v) => !v)} placeholder="nvapi-..." />
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">Fixed NVIDIA endpoint</div>
+                    <div className="mt-1 break-all text-xs font-bold text-slate-700">{NVIDIA_API_BASE_URL}</div>
+                    <div className="mt-1 text-[11px] font-semibold text-slate-500">You only enter the API key. The app manages this URL.</div>
+                  </div>
+                  <div>
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <label htmlFor="nvidia-model" className="block text-xs font-extrabold text-slate-600">NVIDIA model</label>
+                      <button type="button" onClick={loadNvidiaModels} disabled={nvidiaModelsBusy} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-slate-600 disabled:opacity-50">
+                        {nvidiaModelsBusy ? 'Loading…' : 'Refresh models'}
+                      </button>
+                    </div>
+                    <select id="nvidia-model" value={nvidiaModel} onChange={(event) => setNvidiaModel(event.target.value)} className={inputClass}>
+                      {nvidiaModels.map((model) => <option key={model} value={model}>{model}</option>)}
+                    </select>
+                    <div className="mt-1 text-[11px] font-semibold text-slate-500">The saved model is used by Generator, Official Data, Listening and Knowledge Import.</div>
+                  </div>
                   <div>
                     <label className="mb-1 block text-xs font-extrabold text-slate-600">Cloudflare Account ID</label>
                     <input value={cfAccountId} onChange={(e) => setCfAccountId(e.target.value)} placeholder="Account ID" className={inputClass} />
