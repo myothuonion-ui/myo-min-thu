@@ -134,7 +134,7 @@ async function runViewport(client, width, height, prefix) {
   await new Promise((resolve) => setTimeout(resolve, 200));
   await evaluate(client, `Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.includes('API Keys'))?.click()`);
   await new Promise((resolve) => setTimeout(resolve, 200));
-  const settings = await evaluate(client, `({ ...(${layoutExpression}), modelControls: Boolean(document.querySelector('optgroup[label="Recommended Models"]')) && Array.from(document.querySelectorAll('button')).some((button) => button.textContent?.includes('Test Model')) && document.body.textContent?.includes('Advanced NVIDIA services') })`);
+  const settings = await evaluate(client, `({ ...(${layoutExpression}), modelControls: Boolean(document.querySelector('optgroup[label="Recommended Models"]')) && Boolean(document.querySelector('option[value="z-ai/glm-5.2"]')) && Array.from(document.querySelectorAll('button')).some((button) => button.textContent?.includes('Test Model')) && document.body.textContent?.includes('Advanced NVIDIA services') })`);
   await capture(client, `${prefix}-settings-models.png`);
   return { editor, final, library, knowledge, settings };
 }

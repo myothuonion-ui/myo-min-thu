@@ -5,6 +5,7 @@ export type NvidiaModelOption = {
 };
 
 export const RECOMMENDED_NVIDIA_MODELS: NvidiaModelOption[] = [
+  { id: 'z-ai/glm-5.2', label: 'Best quality · Long reasoning', use: 'Flagship long-context reasoning and difficult final generation' },
   { id: 'google/gemma-4-31b-it', label: 'Balanced · Recommended', use: 'Best everyday generation and Korean text work' },
   { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', label: 'Fast draft', use: 'Fast first drafts and short revisions' },
   { id: 'deepseek-ai/deepseek-v4-flash-0731', label: 'Deep reasoning / QA', use: 'Difficult questions and independent checking' },
@@ -43,7 +44,9 @@ export function isCompatibleChatModel(model: string) {
 
 export function groupNvidiaModels(models: string[]) {
   const available = new Set(models);
-  const recommended = RECOMMENDED_NVIDIA_MODELS.filter((model) => available.has(model.id));
+  // Curated direct-catalog models must remain selectable even when NVIDIA omits
+  // them from the discovery endpoint. The Settings test verifies key access.
+  const recommended = RECOMMENDED_NVIDIA_MODELS;
   const recommendedIds = new Set(recommended.map((model) => model.id));
   const vision = models.filter((model) => KNOWN_VISION_MODELS.has(model) && !recommendedIds.has(model));
   const visionIds = new Set(vision);
