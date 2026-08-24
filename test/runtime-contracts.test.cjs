@@ -31,8 +31,6 @@ test('Generator has no duplicate credential form and reads shared Settings', () 
 test('primary navigation uses full-page workspaces and keeps only secondary dialogs modal', () => {
   for (const file of [
     'components/AppSettingsPanel.tsx',
-    'components/DatabaseDraftSaver.tsx',
-    'components/DatabaseSourcePanel.tsx',
     'components/KnowledgeImportPanel.tsx',
     'components/ListeningGeneratorPanel.tsx',
   ]) {
@@ -50,12 +48,13 @@ test('primary navigation uses full-page workspaces and keeps only secondary dial
   const shell = read('index.tsx');
   const library = read('components/LibraryWorkspace.tsx');
   const navigation = read('components/PremiumWorkspaceShell.tsx');
-  assert.match(shell, /<LibraryWorkspace tab=\{libraryTab\}/);
-  assert.match(library, /<DatabaseSourcePanel embedded hideHeader \/>/);
-  assert.match(library, /<KnowledgeImportPanel embedded hideHeader \/>/);
+  assert.match(shell, /<LibraryWorkspace \/>/);
+  assert.match(library, /<DatabaseSourcePanel embedded \/>/);
+  assert.doesNotMatch(library, /KnowledgeImportPanel|LibraryTab/);
+  assert.match(shell, /<KnowledgeImportPanel embedded \/>/);
   assert.match(shell, /<AppSettingsPanel embedded \/>/);
   assert.match(navigation, /data-ui-design="ink-studio"/);
-  for (const label of ['Create', 'Library', 'Listen', 'Drafts', 'Settings']) {
+  for (const label of ['Create', 'Library', 'Listen', 'Knowledge', 'Settings']) {
     assert.match(navigation, new RegExp(`label: '${label}'`));
   }
   assert.match(read('premium-shell.css'), /\.studio-workspace-page/);
@@ -69,27 +68,28 @@ test('approved Generator dropdown, centered Create navigation, and Library page 
   assert.match(app, /id="card-type-select"/);
   assert.match(app, /<select[\s\S]*\{modes\.map/);
   assert.doesNotMatch(app, /ink-quick-card-types|quickModeOrder|Choose card type/);
-  assert.match(navigationOrder(read('components/PremiumWorkspaceShell.tsx')), /^library,listening,generator,content,settings$/);
+  assert.match(navigationOrder(read('components/PremiumWorkspaceShell.tsx')), /^library,listening,generator,knowledge,settings$/);
   assert.doesNotMatch(read('components/PremiumWorkspaceShell.tsx'), /ink-appbar|<header/);
   assert.match(css, /\.ink-nav-create/);
   assert.match(css, /--ink-paper: #f7f2ea/);
   assert.match(css, /--ink-red: #c8664a/);
   assert.doesNotMatch(app, /5-Line Custom Icon/);
   assert.match(db, /library-page-scroll-content/);
-  assert.match(db, /embedded \? 'studio-workspace-panel flex w-full max-w-6xl flex-col overflow-visible/);
-  assert.match(css, /\.ink-library \.library-page-scroll-content/);
+  assert.match(db, /library-page-scroll-content/);
+  assert.match(css, /\.ink-library/);
   assert.match(css, /overflow: visible !important/);
   assert.match(css, /padding: calc\(18px \+ env\(safe-area-inset-top\)\) 8px calc\(116px \+ env\(safe-area-inset-bottom\)\)/);
 });
 
-test('DB Source exposes Official Data, Generator Input, filters, and secure load actions', () => {
+test('Library exposes only Generator Input while rollback question data stays untouched', () => {
   const panel = read('components/DatabaseSourcePanel.tsx');
   const service = read('services/chapterKnowledgeService.ts');
   const edge = read('supabase/functions/chapter-context/index.ts');
-  assert.match(panel, />Official Data</);
-  assert.match(panel, />Generator Input</);
+  assert.match(panel, /Generator Input/);
   assert.match(panel, /Chapter 1–60/);
-  assert.match(panel, /Select & Load/);
+  assert.match(panel, /title: 'Official textbook'/);
+  assert.match(panel, /title: 'Verified knowledge'/);
+  assert.doesNotMatch(panel, /getDatabaseQuestions|Official question list|Filter questions|Select & Load/);
   assert.match(service, /getContentAdminAccessToken/);
   assert.match(service, /view=questions/);
   assert.match(edge, /requireAdmin\(req\)/);
@@ -98,8 +98,7 @@ test('DB Source exposes Official Data, Generator Input, filters, and secure load
   assert.match(edge, /question_solutions/);
   assert.match(edge, /chapter_textbook_pages/);
   assert.match(edge, /textbookPageCount/);
-  assert.match(panel, /complete official chapter text/);
-  assert.doesNotMatch(panel, />Official textbook</);
+  assert.match(panel, /official textbook text, verified knowledge, or both/);
   assert.doesNotMatch(panel, />Full chapter text</);
   assert.doesNotMatch(panel, />Supplementary atoms</);
 });
@@ -112,10 +111,18 @@ test('NVIDIA endpoint is fixed while the selected model is shared by every gener
   const generator = read('services/geminiService.ts');
   const listening = read('services/listeningService.ts');
   const knowledge = read('services/knowledgeImportService.ts');
+  const catalog = read('services/nvidiaModelCatalog.ts');
   assert.match(settingsService, /https:\/\/integrate\.api\.nvidia\.com\/v1/);
   assert.match(settingsService, /user_nvidia_model/);
   assert.match(settingsPanel, /Fixed NVIDIA endpoint/);
   assert.match(settingsPanel, /Refresh models/);
+  assert.match(settingsPanel, /Recommended Models/);
+  assert.match(settingsPanel, /All Compatible Chat Models/);
+  assert.match(settingsPanel, /Vision Models/);
+  assert.match(settingsPanel, /Advanced NVIDIA services/);
+  assert.match(settingsPanel, /Test Model/);
+  assert.match(catalog, /google\/gemma-4-31b-it/);
+  assert.match(catalog, /deepseek-ai\/deepseek-v4-flash-0731/);
   assert.match(server, /\/api\/nvidia-models/);
   assert.match(androidServer, /\/api\/nvidia-models/);
   for (const source of [generator, listening, knowledge]) {
@@ -126,9 +133,11 @@ test('NVIDIA endpoint is fixed while the selected model is shared by every gener
 
 test('card save offers quality choice and Android gallery persistence without fit-state blocking', () => {
   const app = read('App.tsx');
+  const saver = read('components/DatabaseDraftSaver.tsx');
+  const edge = read('supabase/functions/save-draft/index.ts');
   const bridge = read('services/androidNativeUpdater.ts');
   const native = read('android/app/src/main/java/com/mteps/topik/EpsAndroidNative.kt');
-  assert.match(app, /Save quality/);
+  assert.match(app, /Image resolution/);
   assert.match(app, /standard: \{ scale: 1/);
   assert.match(app, /maximum: \{ scale: 2/);
   assert.match(app, /saveAndroidCardImage/);
@@ -136,6 +145,20 @@ test('card save offers quality choice and Android gallery persistence without fi
   assert.match(bridge, /saveBase64File/);
   assert.match(native, /MediaStore\.Images\.Media\.EXTERNAL_CONTENT_URI/);
   assert.match(native, /Pictures\/MT EPS TOPIK|DIRECTORY_PICTURES/);
+  assert.match(app, /<DatabaseDraftSaver content=\{data\} \/>/);
+  for (const quality of ['Draft', 'Reviewed', 'Approved']) assert.match(saver, new RegExp(`label: '${quality}'`));
+  assert.match(saver, /Nothing is saved until you press Save/);
+  assert.match(edge, /status: 'review'/);
+  assert.match(edge, /verificationStatus: 'human_approved'/);
+});
+
+test('Knowledge import requires an editable preview and explicit user approval before save', () => {
+  const panel = read('components/KnowledgeImportPanel.tsx');
+  assert.match(panel, /Attach image or document/);
+  assert.match(panel, /AI extraction preview/);
+  assert.match(panel, /I reviewed these items/);
+  assert.match(panel, /Save Verified Knowledge/);
+  assert.doesNotMatch(panel, /const extractAndSave/);
 });
 
 test('all generated and database cards enter the editable fit-checked working copy', () => {

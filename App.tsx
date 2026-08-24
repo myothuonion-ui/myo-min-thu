@@ -3,6 +3,7 @@ import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import html2canvas from 'html2canvas';
 import { FlashcardCanvas } from './components/FlashcardCanvas';
 import { UnifiedCardEditor } from './components/UnifiedCardEditor';
+import { DatabaseDraftSaver } from './components/DatabaseDraftSaver';
 import { CardFitGuard, type CardFitState } from './components/CardFitGuard';
 import { generateFlashcardContent, LogEntry } from './services/geminiService';
 import { getProviderSettings, getWatermarkSettings } from './services/appSettingsService';
@@ -566,7 +567,7 @@ const App: React.FC = () => {
                     </div>
 
                     <div className="mt-5 grid w-full gap-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:grid-cols-[auto_minmax(0,1fr)] sm:items-center">
-                      <label htmlFor="save-quality" className="text-xs font-black uppercase tracking-[0.14em] text-slate-500">Save quality</label>
+                      <label htmlFor="save-quality" className="text-xs font-black uppercase tracking-[0.14em] text-slate-500">Image resolution</label>
                       <select
                         id="save-quality"
                         aria-label="Save quality"
@@ -578,6 +579,8 @@ const App: React.FC = () => {
                       </select>
                     </div>
                     {saveStatus && <div role="status" className="mt-2 w-full rounded-xl bg-slate-100 px-3 py-2 text-center text-xs font-bold text-slate-700">{saveStatus}</div>}
+
+                    <DatabaseDraftSaver content={data} />
 
                     <div className="w-full mt-3 flex gap-3">
                         <button
@@ -597,7 +600,7 @@ const App: React.FC = () => {
                             className="flex-1 flex items-center justify-center gap-2 bg-slate-900 text-white py-4 rounded-2xl font-bold shadow-xl active:scale-95 transition-all disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
                         >
                             <CloudArrowDownIcon className="w-5 h-5" />
-                            {savingImage ? 'Saving…' : 'Save Image'}
+                            {savingImage ? 'Exporting…' : 'Export Image'}
                         </button>
                         <button
                             onClick={clearGeneratedResult}

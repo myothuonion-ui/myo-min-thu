@@ -1,13 +1,13 @@
 import React from 'react';
 import {
   AdjustmentsHorizontalIcon,
+  AcademicCapIcon,
   BookOpenIcon,
   PlusIcon,
-  RectangleStackIcon,
   SpeakerWaveIcon,
 } from '@heroicons/react/24/outline';
 
-export type Workspace = 'generator' | 'library' | 'listening' | 'content' | 'settings';
+export type Workspace = 'generator' | 'library' | 'listening' | 'knowledge' | 'settings';
 
 const navItems: Array<{
   id: Workspace;
@@ -17,7 +17,7 @@ const navItems: Array<{
   { id: 'library', label: 'Library', icon: BookOpenIcon },
   { id: 'listening', label: 'Listen', icon: SpeakerWaveIcon },
   { id: 'generator', label: 'Create', icon: PlusIcon },
-  { id: 'content', label: 'Drafts', icon: RectangleStackIcon },
+  { id: 'knowledge', label: 'Knowledge', icon: AcademicCapIcon },
   { id: 'settings', label: 'Settings', icon: AdjustmentsHorizontalIcon },
 ];
 

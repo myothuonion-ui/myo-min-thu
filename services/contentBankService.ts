@@ -19,9 +19,12 @@ export interface SaveDraftResult {
   success: true;
   questionId: string;
   contentId: string;
-  status: 'draft';
+  status: 'draft' | 'review' | 'verified';
+  quality: ReviewQuality;
   audioStored?: boolean;
 }
+
+export type ReviewQuality = 'draft' | 'reviewed' | 'approved';
 
 export async function getContentBankStatus(): Promise<ContentBankStatus> {
   const accessToken = await getContentAdminAccessToken();
@@ -88,7 +91,8 @@ export async function getContentBankStatus(): Promise<ContentBankStatus> {
 export async function saveGeneratedDraft(
   content: FlashcardContent,
   chapterNumber?: number | null,
-  sourceInput?: string
+  sourceInput?: string,
+  quality: ReviewQuality = 'draft',
 ): Promise<SaveDraftResult> {
   const accessToken = await getContentAdminAccessToken();
   if (!accessToken) {
@@ -106,6 +110,7 @@ export async function saveGeneratedDraft(
       content,
       chapterNumber: chapterNumber ?? null,
       sourceInput: sourceInput || null,
+      quality,
     }),
   });
 

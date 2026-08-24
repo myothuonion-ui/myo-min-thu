@@ -99,7 +99,7 @@ class LocalAppServer(
 
     companion object {
         private const val NVIDIA_API_BASE_URL = "https://integrate.api.nvidia.com/v1"
-        private const val DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3-super-120b-a12b"
+        private const val DEFAULT_NVIDIA_MODEL = "google/gemma-4-31b-it"
         private val NVIDIA_MODEL_PATTERN = Regex("^[A-Za-z0-9._/-]{3,128}$")
     }
 

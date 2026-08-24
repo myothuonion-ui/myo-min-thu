@@ -137,7 +137,7 @@ export const UnifiedCardEditor: React.FC<UnifiedCardEditorProps> = ({ draft, ori
   const sourceLabel = useMemo(() => {
     const source = draft as any;
     if (source.source_mode !== 'database') return 'Generated working copy';
-    return `Official Data · Chapter ${source.source_chapter || '—'} · ${source.source_textbook_page_count || 0} textbook pages`;
+    return `Verified chapter source · Chapter ${source.source_chapter || '—'}`;
   }, [draft]);
 
   const updateDraft = (next: FlashcardContent) => {

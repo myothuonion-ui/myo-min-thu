@@ -72,7 +72,7 @@ async function evaluate(client, expression) {
 async function waitForApp(client) {
   const started = Date.now();
   while (Date.now() - started < 15000) {
-    if (await evaluate(client, `Boolean(document.querySelector('button[aria-label="Choose card type"]'))`)) return;
+    if (await evaluate(client, `Boolean(document.querySelector('#card-type-select'))`)) return;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error('MT EPS TOPIK did not render.');
@@ -84,25 +84,25 @@ async function capture(client, filename) {
 }
 
 const layoutExpression = `(() => {
-  const layer = document.querySelector('[role="dialog"]');
-  const dialog = layer?.firstElementChild || layer;
-  const rect = dialog?.getBoundingClientRect();
-  const clippedHorizontally = dialog ? Array.from(dialog.querySelectorAll('*')).some((element) => {
+  const workspace = document.querySelector('main > section:not([hidden]) .studio-workspace-panel') || document.querySelector('main > section:not([hidden])');
+  const rect = workspace?.getBoundingClientRect();
+  const clippedHorizontally = workspace ? Array.from(workspace.querySelectorAll('*')).some((element) => {
     const style = getComputedStyle(element);
     return element.scrollWidth > element.clientWidth + 1 && (style.overflowX === 'auto' || style.overflowX === 'scroll');
   }) : false;
-  const mobileNav = document.querySelector('.premium-mobile-nav');
+  const mobileNav = document.querySelector('.premium-bottom-nav');
   return {
     title: document.title,
     viewport: { width: innerWidth, height: innerHeight },
-    dialog: rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } : null,
-    dialogInsideViewport: !rect || (rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight),
+    workspace: rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } : null,
+    workspaceInsideWidth: !rect || (rect.left >= 0 && rect.right <= innerWidth),
     horizontalOverflow: document.body.scrollWidth > document.documentElement.clientWidth + 1,
     clippedHorizontally,
     mobileNavOverflow: Boolean(mobileNav && mobileNav.scrollWidth > mobileNav.clientWidth + 1),
-    officialDataVisible: Array.from(document.querySelectorAll('button')).some((button) => button.textContent?.includes('Official Data')),
-    generatorInputVisible: Array.from(document.querySelectorAll('button')).some((button) => button.textContent?.includes('Generator Input')),
+    officialBrowseVisible: document.body.textContent?.includes('Official question list') || false,
+    generatorInputVisible: document.body.textContent?.includes('Generator Input') || false,
     chapterVisible: Array.from(document.querySelectorAll('label')).some((label) => label.textContent?.includes('Chapter 1–60')),
+    navLabels: Array.from(document.querySelectorAll('.ink-nav-item')).map((button) => button.textContent?.trim()),
   };
 })()`;
 
@@ -112,16 +112,31 @@ async function runViewport(client, width, height, prefix) {
   await waitForApp(client);
   await capture(client, `${prefix}-generator.png`);
 
-  await evaluate(client, `document.querySelector('button[aria-label="Choose card type"]')?.click()`);
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  const chooser = await evaluate(client, layoutExpression);
-  await capture(client, `${prefix}-card-types.png`);
+  await evaluate(client, `window.dispatchEvent(new CustomEvent('topik:load-generator-content', { detail: { type: 'vocab', korean_word: '안전', pronunciation: '[안전]', meaning_mm: 'ဘေးကင်းမှု', example_kr: '안전을 확인하세요.', example_mm: 'ဘေးကင်းမှုကို စစ်ဆေးပါ။', tip: '안전 수칙을 지키세요.' } }))`);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const editor = await evaluate(client, layoutExpression);
+  await capture(client, `${prefix}-editor.png`);
+  await evaluate(client, `Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.includes('Render Final Card'))?.click()`);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const final = await evaluate(client, `({ ...(${layoutExpression}), finalControls: ['Content quality', 'Save to database', 'Export Image', 'Edit Card', 'Clear'].every((label) => document.body.textContent?.includes(label)) })`);
+  await capture(client, `${prefix}-final-review.png`);
 
-  await evaluate(client, `document.querySelector('button[aria-label="Close card type chooser"]')?.click(); window.dispatchEvent(new CustomEvent('topik:open-db-source'))`);
+  await evaluate(client, `Array.from(document.querySelectorAll('.ink-nav-item')).find((button) => button.textContent?.includes('Library'))?.click()`);
   await new Promise((resolve) => setTimeout(resolve, 300));
-  const database = await evaluate(client, layoutExpression);
-  await capture(client, `${prefix}-db-source.png`);
-  return { chooser, database };
+  const library = await evaluate(client, layoutExpression);
+  await capture(client, `${prefix}-library.png`);
+
+  await evaluate(client, `Array.from(document.querySelectorAll('.ink-nav-item')).find((button) => button.textContent?.includes('Knowledge'))?.click()`);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const knowledge = await evaluate(client, layoutExpression);
+  await capture(client, `${prefix}-knowledge.png`);
+  await evaluate(client, `Array.from(document.querySelectorAll('.ink-nav-item')).find((button) => button.textContent?.includes('Settings'))?.click()`);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await evaluate(client, `Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.includes('API Keys'))?.click()`);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const settings = await evaluate(client, `({ ...(${layoutExpression}), modelControls: Boolean(document.querySelector('optgroup[label="Recommended Models"]')) && Array.from(document.querySelectorAll('button')).some((button) => button.textContent?.includes('Test Model')) && document.body.textContent?.includes('Advanced NVIDIA services') })`);
+  await capture(client, `${prefix}-settings-models.png`);
+  return { editor, final, library, knowledge, settings };
 }
 
 (async () => {
@@ -135,10 +150,12 @@ async function runViewport(client, width, height, prefix) {
     const mobile = await runViewport(client, 412, 915, 'mobile');
     const result = { pageUrl, desktop, mobile };
     fs.writeFileSync(path.join(outputDir, 'ui-smoke.json'), JSON.stringify(result, null, 2));
-    const states = [desktop.chooser, desktop.database, mobile.chooser, mobile.database];
-    const failed = states.some((state) => !state.dialogInsideViewport || state.horizontalOverflow || state.clippedHorizontally || state.mobileNavOverflow || state.title !== 'MT EPS TOPIK') ||
-      !desktop.database.officialDataVisible || !desktop.database.generatorInputVisible || !desktop.database.chapterVisible ||
-      !mobile.database.officialDataVisible || !mobile.database.generatorInputVisible || !mobile.database.chapterVisible;
+    const states = [desktop.editor, desktop.final, desktop.library, desktop.knowledge, desktop.settings, mobile.editor, mobile.final, mobile.library, mobile.knowledge, mobile.settings];
+    const expectedNav = ['Library', 'Listen', 'Create', 'Knowledge', 'Settings'];
+    const failed = states.some((state) => !state.workspaceInsideWidth || state.horizontalOverflow || state.clippedHorizontally || state.mobileNavOverflow || state.title !== 'MT EPS TOPIK' || JSON.stringify(state.navLabels) !== JSON.stringify(expectedNav)) ||
+      desktop.library.officialBrowseVisible || !desktop.library.generatorInputVisible || !desktop.library.chapterVisible ||
+      mobile.library.officialBrowseVisible || !mobile.library.generatorInputVisible || !mobile.library.chapterVisible ||
+      !desktop.final.finalControls || !mobile.final.finalControls || !desktop.settings.modelControls || !mobile.settings.modelControls;
     console.log(JSON.stringify(result, null, 2));
     client.close();
     chrome.kill();
