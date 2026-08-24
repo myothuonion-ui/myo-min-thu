@@ -123,11 +123,13 @@ test('NVIDIA endpoint is fixed while the selected model is shared by every gener
   assert.match(settingsPanel, /Test Model/);
   assert.match(catalog, /google\/gemma-4-31b-it/);
   assert.match(catalog, /deepseek-ai\/deepseek-v4-flash-0731/);
+  assert.match(catalog, /z-ai\/glm-5\.2/);
+  assert.match(catalog, /const recommended = RECOMMENDED_NVIDIA_MODELS/);
+  assert.match(settingsPanel, /GLM 5\.2 stays in Recommended Models/);
   assert.match(server, /\/api\/nvidia-models/);
   assert.match(androidServer, /\/api\/nvidia-models/);
   for (const source of [generator, listening, knowledge]) {
     assert.match(source, /model: nvidiaModel/);
-    assert.doesNotMatch(source, /z-ai\/glm-5\.2/);
   }
 });
 
