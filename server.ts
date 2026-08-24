@@ -4,7 +4,7 @@ import path from 'path';
 import { loadEnvFile } from 'node:process';
 
 const NVIDIA_API_BASE_URL = 'https://integrate.api.nvidia.com/v1';
-const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3-super-120b-a12b';
+const DEFAULT_NVIDIA_MODEL = 'google/gemma-4-31b-it';
 const NVIDIA_MODEL_PATTERN = /^[A-Za-z0-9._/-]{3,128}$/;
 
 // Local development convenience only. Supabase admin access is handled by hosted Edge Functions,

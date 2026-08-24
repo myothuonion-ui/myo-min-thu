@@ -253,6 +253,12 @@ Deno.serve(async (req: Request) => {
 
     const body = await req.json().catch(() => null);
     const { content, chapterNumber, sourceInput } = body || {};
+    const quality = ['draft', 'reviewed', 'approved'].includes(String(body?.quality)) ? String(body.quality) : 'draft';
+    const qualityState = quality === 'approved'
+      ? { status: 'verified', verificationStatus: 'human_approved' }
+      : quality === 'reviewed'
+        ? { status: 'review', verificationStatus: 'generated' }
+        : { status: 'draft', verificationStatus: 'generated' };
 
     if (!content || typeof content !== 'object' || !content.type) {
       return json({ error: 'Missing generated content.' }, 400);
@@ -270,7 +276,7 @@ Deno.serve(async (req: Request) => {
     const questionText = deriveQuestionText(content);
     const normalizedForHash = `${skill}|${chapter ?? ''}|${questionText}`.toLowerCase();
     const exactHash = await sha256Hex(normalizedForHash);
-    const safePayload = scrubLargeBinaryFields(content);
+    const safePayload = { ...scrubLargeBinaryFields(content), review_quality: quality };
     const suffix = crypto.randomUUID().replace(/-/g, '').slice(0, 5).toUpperCase();
     const contentId = `GEN-${String(content.type).toUpperCase()}-${Date.now()}-${suffix}`;
 
@@ -287,8 +293,8 @@ Deno.serve(async (req: Request) => {
         question_text: questionText,
         speaker_mode: content.speaker_mode || null,
         generation_method: 'current_generator_edge_save',
-        verification_status: 'generated',
-        status: 'draft',
+        verification_status: qualityState.verificationStatus,
+        status: qualityState.status,
         exact_hash: exactHash,
         source_input: sourceInput ? String(sourceInput).slice(0, 100_000) : null,
         content_payload: safePayload,
@@ -373,7 +379,8 @@ Deno.serve(async (req: Request) => {
       success: true,
       questionId: question.id,
       contentId: question.content_id || contentId,
-      status: 'draft',
+      status: qualityState.status,
+      quality,
       audioStored: Boolean(uploadedAudioKey),
     });
   } catch (error: any) {

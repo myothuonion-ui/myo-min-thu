@@ -11,8 +11,8 @@ android {
         applicationId = "com.mteps.topik"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12002
-        versionName = "1.1.12"
+        versionCode = 13002
+        versionName = "1.1.13"
     }
 
     val releaseStorePath = System.getenv("ANDROID_KEYSTORE_PATH")

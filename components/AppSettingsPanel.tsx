@@ -34,6 +34,7 @@ import {
   type WatermarkSettings,
 } from '../services/appSettingsService';
 import { generateListeningVoiceSample } from '../services/listeningService';
+import { ADVANCED_NVIDIA_SERVICES, groupNvidiaModels, RECOMMENDED_NVIDIA_MODELS } from '../services/nvidiaModelCatalog';
 
 const defaultWatermarkSettings: Omit<WatermarkSettings, 'logo'> = {
   opacity: 0.2,
@@ -59,8 +60,9 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
   const [geminiKey, setGeminiKey] = useState('');
   const [glmKey, setGlmKey] = useState('');
   const [nvidiaModel, setNvidiaModel] = useState(DEFAULT_NVIDIA_MODEL);
-  const [nvidiaModels, setNvidiaModels] = useState<string[]>([DEFAULT_NVIDIA_MODEL]);
+  const [nvidiaModels, setNvidiaModels] = useState<string[]>(RECOMMENDED_NVIDIA_MODELS.map((model) => model.id));
   const [nvidiaModelsBusy, setNvidiaModelsBusy] = useState(false);
+  const [nvidiaTestBusy, setNvidiaTestBusy] = useState(false);
   const [cfAccountId, setCfAccountId] = useState('');
   const [cfToken, setCfToken] = useState('');
   const [showGemini, setShowGemini] = useState(false);
@@ -123,6 +125,7 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
     if (status?.authenticated) return 'Signed in, not authorized';
     return 'Not signed in';
   }, [status]);
+  const groupedNvidiaModels = useMemo(() => groupNvidiaModels(Array.from(new Set([nvidiaModel, ...nvidiaModels])).filter(Boolean)), [nvidiaModel, nvidiaModels]);
 
   const saveApiSettings = () => {
     saveProviderSettings({
@@ -155,6 +158,31 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
       setMessage(error?.message || 'Unable to load NVIDIA models.');
     } finally {
       setNvidiaModelsBusy(false);
+    }
+  };
+
+  const testNvidiaModel = async () => {
+    if (nvidiaTestBusy) return;
+    if (!glmKey.trim()) {
+      setMessage('Enter your NVIDIA API key before testing a model.');
+      return;
+    }
+    setNvidiaTestBusy(true);
+    setMessage(null);
+    try {
+      const response = await fetch('/api/glm-chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: glmKey.trim(), model: nvidiaModel, prompt: 'Reply with exactly: MT EPS TOPIK OK' }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data?.error || `Model test failed (${response.status})`);
+      const reply = String(data?.choices?.[0]?.message?.content || '').trim();
+      setMessage(`Model test passed: ${nvidiaModel}${reply ? ` · ${reply.slice(0, 100)}` : ''}`);
+    } catch (error: any) {
+      setMessage(`Model test failed: ${error?.message || 'No response.'}`);
+    } finally {
+      setNvidiaTestBusy(false);
     }
   };
 
@@ -354,10 +382,21 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                         {nvidiaModelsBusy ? 'Loading…' : 'Refresh models'}
                       </button>
                     </div>
-                    <select id="nvidia-model" value={nvidiaModel} onChange={(event) => setNvidiaModel(event.target.value)} className={inputClass}>
-                      {nvidiaModels.map((model) => <option key={model} value={model}>{model}</option>)}
+                    <select id="nvidia-model" value={nvidiaModel} onChange={(event) => { setNvidiaModel(event.target.value); setMessage(null); }} className={inputClass}>
+                      {groupedNvidiaModels.recommended.length > 0 && <optgroup label="Recommended Models">{groupedNvidiaModels.recommended.map((model) => <option key={model.id} value={model.id}>{model.label} · {model.id}</option>)}</optgroup>}
+                      {groupedNvidiaModels.chat.length > 0 && <optgroup label="All Compatible Chat Models">{groupedNvidiaModels.chat.map((model) => <option key={model} value={model}>{model}</option>)}</optgroup>}
+                      {groupedNvidiaModels.vision.length > 0 && <optgroup label="Vision Models">{groupedNvidiaModels.vision.map((model) => <option key={model} value={model}>{model}</option>)}</optgroup>}
                     </select>
-                    <div className="mt-1 text-[11px] font-semibold text-slate-500">The saved model is used by Generator, Official Data, Listening and Knowledge Import.</div>
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <button type="button" onClick={testNvidiaModel} disabled={nvidiaTestBusy} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-extrabold text-slate-700 disabled:opacity-50">{nvidiaTestBusy ? 'Testing…' : 'Test Model'}</button>
+                      <button type="button" onClick={saveApiSettings} className="rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-extrabold text-white">Save Model</button>
+                    </div>
+                    <div className="mt-2 text-[11px] font-semibold text-slate-500">Used by Create, Library, Listen and Knowledge. Only chat-compatible models are selectable.</div>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">Advanced NVIDIA services</div>
+                    <div className="mt-2 grid gap-2 sm:grid-cols-2">{ADVANCED_NVIDIA_SERVICES.map((service) => <div key={service.id} className="rounded-xl bg-white p-2.5"><div className="text-xs font-black text-slate-800">{service.label}</div><div className="mt-0.5 break-all text-[10px] font-semibold text-slate-500">{service.id}</div><div className="mt-1 text-[10px] font-semibold text-slate-400">{service.use}</div></div>)}</div>
+                    <div className="mt-2 text-[10px] font-semibold text-slate-500">These require specialized endpoints and are intentionally not mixed into the chat-model dropdown.</div>
                   </div>
                   <div>
                     <label className="mb-1 block text-xs font-extrabold text-slate-600">Cloudflare Account ID</label>

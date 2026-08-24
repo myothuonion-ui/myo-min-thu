@@ -110,7 +110,7 @@ export async function extractKnowledgeAtoms(
   if (imageData) {
     log('Reading Source', 'Gemini Vision', 'running');
     faithfulSource = await geminiText(geminiKey, [
-      { text: `Faithfully extract the Korean educational content visible in this source image for EPS-TOPIK Chapter ${chapter}. Keep headings, vocabulary, grammar points, short examples, signs, procedures, and factual statements. Do not invent missing text. User notes: ${sourceText || '(none)'}` },
+      { text: `Faithfully extract the Korean educational content from this attached image or PDF for EPS-TOPIK Chapter ${chapter}. Keep headings, vocabulary, grammar points, short examples, signs, procedures, and factual statements. Do not invent missing text. User notes: ${sourceText || '(none)'}` },
       { inlineData: { mimeType: imageData.mimeType, data: imageData.base64 } },
     ]);
     log('Reading Source', 'Gemini Vision', 'done');

@@ -7,7 +7,7 @@ export type ProviderSettings = {
 };
 
 export const NVIDIA_API_BASE_URL = 'https://integrate.api.nvidia.com/v1';
-export const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3-super-120b-a12b';
+export const DEFAULT_NVIDIA_MODEL = 'google/gemma-4-31b-it';
 
 export type WatermarkSettings = {
   logo: string | null;

@@ -2,7 +2,7 @@
   "name": "mt-eps-topik",
   "productName": "MT EPS TOPIK",
   "private": true,
-  "version": "1.1.12",
+  "version": "1.1.13",
   "type": "module",
   "main": "desktop/main.cjs",
   "scripts": {
@@ -53,6 +53,7 @@
       "package.json"
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": ["nsis"],
       "artifactName": "MT-EPS-TOPIK-Windows-v${version}.${ext}"
     },
