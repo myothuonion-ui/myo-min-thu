@@ -13,6 +13,7 @@ import {
   StopIcon,
   TrashIcon,
   XMarkIcon,
+  PaperAirplaneIcon,
 } from '@heroicons/react/24/solid';
 import { getContentBankStatus, type ContentBankStatus } from '../services/contentBankService';
 import {
@@ -35,6 +36,7 @@ import {
 } from '../services/appSettingsService';
 import { generateListeningVoiceSample } from '../services/listeningService';
 import { ADVANCED_NVIDIA_SERVICES, groupNvidiaModels, RECOMMENDED_NVIDIA_MODELS } from '../services/nvidiaModelCatalog';
+import { TelegramAutomationPanel } from './TelegramAutomationPanel';
 
 const defaultWatermarkSettings: Omit<WatermarkSettings, 'logo'> = {
   opacity: 0.2,
@@ -50,7 +52,7 @@ const ttsVoices = [
 
 export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const [open, setOpen] = useState(false);
-  const [section, setSection] = useState<'account' | 'api' | 'audio' | 'watermark'>('account');
+  const [section, setSection] = useState<'account' | 'api' | 'audio' | 'watermark' | 'telegram'>('account');
   const [status, setStatus] = useState<ContentBankStatus | null>(null);
   const [email, setEmail] = useState(getCachedAdminEmail() || '');
   const [password, setPassword] = useState('');
@@ -109,7 +111,7 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
 
     const openSettings = (event: Event) => {
       const requested = (event as CustomEvent<string>).detail;
-      if (requested === 'api' || requested === 'audio' || requested === 'watermark' || requested === 'account') setSection(requested);
+      if (requested === 'api' || requested === 'audio' || requested === 'watermark' || requested === 'telegram' || requested === 'account') setSection(requested);
       else setSection('account');
       loadLocalSettings();
       refreshStatus();
@@ -303,7 +305,7 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="text-xl font-black text-slate-900">Settings</div>
-                  <div className="text-xs font-semibold text-slate-500">Account, API keys, listening voices and watermark</div>
+                  <div className="text-xs font-semibold text-slate-500">Account, Telegram automation, API keys, voices and watermark</div>
                 </div>
                 <div className="flex items-center gap-2">
                   <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-updates'))} className="rounded-xl border border-slate-200 bg-white p-2 text-slate-600" aria-label="App updates" title="App updates">
@@ -315,9 +317,10 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                 </div>
               </div>
 
-              <div className="mt-4 grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1 sm:gap-2">
+              <div className="mt-4 grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1 sm:gap-2">
                 {([
                   ['account', 'Account', UserCircleIcon],
+                  ['telegram', 'Telegram', PaperAirplaneIcon],
                   ['api', 'API Keys', KeyIcon],
                   ['audio', 'Voices', SpeakerWaveIcon],
                   ['watermark', 'Watermark', PhotoIcon],
@@ -369,6 +372,8 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                   )}
                 </div>
               )}
+
+              {section === 'telegram' && <TelegramAutomationPanel />}
 
               {section === 'api' && (
                 <div className="space-y-4">

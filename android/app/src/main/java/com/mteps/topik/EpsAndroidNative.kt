@@ -30,7 +30,10 @@ class EpsAndroidNative(
 
     companion object {
         private const val MANIFEST_URL = "https://raw.githubusercontent.com/myothuonion-ui/mt-eps-topik-releases/main/version.json"
-        private const val TRUSTED_RELEASE_PREFIX = "https://github.com/myothuonion-ui/mt-eps-topik-releases/releases/download/"
+        private val TRUSTED_RELEASE_PREFIXES = arrayOf(
+            "https://github.com/myothuonion-ui/mt-eps-topik-releases/releases/download/",
+            "https://raw.githubusercontent.com/myothuonion-ui/mt-eps-topik-releases/main/downloads/",
+        )
     }
 
     @JavascriptInterface
@@ -95,7 +98,7 @@ class EpsAndroidNative(
 
                 val url = manifest.optString("androidUrl", "")
                 val expectedSha = manifest.optString("androidSha256", "").trim().lowercase()
-                require(url.startsWith(TRUSTED_RELEASE_PREFIX)) { "Android update URL is not from the trusted release repository." }
+                require(TRUSTED_RELEASE_PREFIXES.any { prefix -> url.startsWith(prefix) }) { "Android update URL is not from the trusted release repository." }
                 require(expectedSha.matches(Regex("^[a-f0-9]{64}$"))) { "The release manifest does not contain a valid Android SHA-256." }
 
                 val updateDir = File(activity.cacheDir, "updates").apply { mkdirs() }

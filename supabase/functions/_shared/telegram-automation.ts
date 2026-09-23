@@ -1,0 +1,738 @@
+const SUPABASE_URL = (Deno.env.get('SUPABASE_URL') || '').replace(/\/$/, '');
+const LEGACY_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+
+function getAdminKey(): string {
+  const raw = Deno.env.get('SUPABASE_SECRET_KEYS') || '';
+  if (raw) {
+    try {
+      const keys = JSON.parse(raw) as Record<string, string>;
+      return keys.generator_backend || keys.default || Object.values(keys)[0] || LEGACY_SERVICE_ROLE_KEY;
+    } catch {}
+  }
+  return LEGACY_SERVICE_ROLE_KEY;
+}
+
+const ADMIN_KEY = getAdminKey();
+const QUESTION_TYPES = ['vocab', 'grammar', 'blank', 'reading', 'listening'] as const;
+type QuestionType = typeof QUESTION_TYPES[number];
+type CountMap = Record<QuestionType, number>;
+
+export const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+};
+
+export function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
+
+function cleanText(value: unknown, max = 10_000) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function clampInt(value: unknown, min: number, max: number) {
+  const number = Number(value);
+  return Number.isInteger(number) ? Math.min(max, Math.max(min, number)) : min;
+}
+
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
+  try {
+    const part = token.split('.')[1];
+    if (!part) return null;
+    const normalized = part.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
+    return JSON.parse(atob(padded));
+  } catch {
+    return null;
+  }
+}
+
+function adminHeaders(extra: Record<string, string> = {}) {
+  const headers: Record<string, string> = {
+    apikey: ADMIN_KEY,
+    'Content-Type': 'application/json',
+    ...extra,
+  };
+  if (ADMIN_KEY && !ADMIN_KEY.startsWith('sb_')) headers.Authorization = `Bearer ${ADMIN_KEY}`;
+  return headers;
+}
+
+export async function adminRest(path: string, init: RequestInit = {}) {
+  if (!SUPABASE_URL || !ADMIN_KEY) throw new Error('Supabase admin environment is unavailable.');
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    ...init,
+    headers: { ...adminHeaders(), ...(init.headers || {}) },
+  });
+  const raw = await response.text();
+  if (!response.ok) throw new Error(`Database request failed (${response.status}): ${raw.slice(0, 800)}`);
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return raw; }
+}
+
+export async function requireAdmin(req: Request): Promise<{ email: string } | Response> {
+  const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  const email = cleanText(decodeJwtPayload(token)?.email, 320).toLowerCase();
+  if (!email) return json({ error: 'Admin login required.' }, 401);
+  const rows = await adminRest(`content_admins?select=email&email=eq.${encodeURIComponent(email)}&is_active=eq.true&limit=1`);
+  if (!Array.isArray(rows) || !rows.length) return json({ error: 'This account is not authorized for Telegram automation.' }, 403);
+  return { email };
+}
+
+export async function requireSchedulerSecret(req: Request): Promise<Response | null> {
+  const supplied = req.headers.get('x-scheduler-secret') || '';
+  const rows = await adminRest('automation_private_config?select=secret_value&key=eq.telegram_scheduler_secret&limit=1');
+  const expected = Array.isArray(rows) ? cleanText(rows[0]?.secret_value, 256) : '';
+  if (!supplied || !expected || supplied.length !== expected.length) return json({ error: 'Scheduler authentication failed.' }, 401);
+  let different = 0;
+  for (let index = 0; index < supplied.length; index += 1) different |= supplied.charCodeAt(index) ^ expected.charCodeAt(index);
+  return different === 0 ? null : json({ error: 'Scheduler authentication failed.' }, 401);
+}
+
+export interface ChapterPlan {
+  chapter: number;
+  mode: 'fixed' | 'smart';
+  counts: CountMap;
+  totalCount: number;
+  allowedTypes: QuestionType[];
+}
+
+export interface ScheduleRecord {
+  id: string;
+  owner_email: string;
+  name: string;
+  enabled: boolean;
+  timezone: 'Asia/Seoul' | 'Asia/Yangon' | 'UTC';
+  local_time: string;
+  days_of_week: number[];
+  difficulty: 'easy' | 'medium' | 'hard' | 'mixed';
+  caption_style: 'mixed' | 'friendly' | 'exam' | 'challenge';
+  chapter_plans: ChapterPlan[];
+  last_run_at?: string | null;
+  last_run_status?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+function emptyCounts(): CountMap {
+  return { vocab: 0, grammar: 0, blank: 0, reading: 0, listening: 0 };
+}
+
+export function normalizeScheduleInput(input: any, ownerEmail: string): Omit<ScheduleRecord, 'id'> & { id?: string } {
+  const name = cleanText(input?.name, 80);
+  if (!name) throw new Error('Schedule name is required.');
+  const timezone = ['Asia/Seoul', 'Asia/Yangon', 'UTC'].includes(input?.timezone) ? input.timezone : 'Asia/Seoul';
+  const localTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(input?.localTime || '')) ? String(input.localTime) : '';
+  if (!localTime) throw new Error('Choose a valid schedule time.');
+  const days = [...new Set((Array.isArray(input?.daysOfWeek) ? input.daysOfWeek : []).map(Number))]
+    .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
+    .sort((a, b) => a - b);
+  if (!days.length) throw new Error('Choose at least one schedule day.');
+
+  const rawPlans = Array.isArray(input?.chapterPlans) ? input.chapterPlans : [];
+  if (!rawPlans.length || rawPlans.length > 60) throw new Error('Choose between 1 and 60 chapter plans.');
+  const seen = new Set<number>();
+  let requestedTotal = 0;
+  const chapterPlans: ChapterPlan[] = rawPlans.map((raw: any) => {
+    const chapter = clampInt(raw?.chapter, 1, 60);
+    if (seen.has(chapter)) throw new Error(`Chapter ${chapter} is selected more than once.`);
+    seen.add(chapter);
+    const mode = raw?.mode === 'smart' ? 'smart' : 'fixed';
+    const counts = emptyCounts();
+    for (const type of QUESTION_TYPES) counts[type] = clampInt(raw?.counts?.[type], 0, 20);
+    const allowedTypes = [...new Set((Array.isArray(raw?.allowedTypes) ? raw.allowedTypes : QUESTION_TYPES)
+      .filter((type: unknown): type is QuestionType => QUESTION_TYPES.includes(type as QuestionType)))];
+    const totalCount = clampInt(raw?.totalCount, 1, 20);
+    const count = mode === 'smart' ? totalCount : QUESTION_TYPES.reduce((sum, type) => sum + counts[type], 0);
+    if (mode === 'smart' && !allowedTypes.length) throw new Error(`Chapter ${chapter} needs at least one Smart question type.`);
+    if (count < 1) throw new Error(`Chapter ${chapter} needs at least one question.`);
+    requestedTotal += count;
+    return { chapter, mode, counts, totalCount, allowedTypes };
+  });
+  if (requestedTotal > 60) throw new Error('A schedule can publish at most 60 questions per run.');
+
+  const id = /^[0-9a-f-]{36}$/i.test(String(input?.id || '')) ? String(input.id) : undefined;
+  return {
+    ...(id ? { id } : {}),
+    owner_email: ownerEmail,
+    name,
+    enabled: input?.enabled !== false,
+    timezone,
+    local_time: localTime,
+    days_of_week: days,
+    difficulty: ['easy', 'medium', 'hard', 'mixed'].includes(input?.difficulty) ? input.difficulty : 'mixed',
+    caption_style: ['mixed', 'friendly', 'exam', 'challenge'].includes(input?.captionStyle) ? input.captionStyle : 'mixed',
+    chapter_plans: chapterPlans,
+  };
+}
+
+export function scheduleToClient(row: ScheduleRecord) {
+  return {
+    id: row.id,
+    name: row.name,
+    enabled: row.enabled,
+    timezone: row.timezone,
+    localTime: String(row.local_time || '').slice(0, 5),
+    daysOfWeek: row.days_of_week || [],
+    difficulty: row.difficulty,
+    captionStyle: row.caption_style,
+    chapterPlans: row.chapter_plans || [],
+    lastRunAt: row.last_run_at || null,
+    lastRunStatus: row.last_run_status || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function runToClient(row: any) {
+  return {
+    id: row.id,
+    scheduleId: row.schedule_id,
+    status: row.status,
+    trigger: row.trigger,
+    requestedCount: Number(row.requested_count || 0),
+    generatedCount: Number(row.generated_count || 0),
+    publishedCount: Number(row.published_count || 0),
+    duplicateCount: Number(row.duplicate_count || 0),
+    failedCount: Number(row.failed_count || 0),
+    error: row.error || null,
+    createdAt: row.created_at,
+    completedAt: row.completed_at || null,
+  };
+}
+
+export function requestedCount(schedule: ScheduleRecord) {
+  return schedule.chapter_plans.reduce((total, plan) => total + (plan.mode === 'smart'
+    ? plan.totalCount
+    : QUESTION_TYPES.reduce((sum, type) => sum + Number(plan.counts[type] || 0), 0)), 0);
+}
+
+function formatLocalParts(date: Date, timezone: string) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    weekday: 'short',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date).reduce((result: Record<string, string>, part) => {
+    if (part.type !== 'literal') result[part.type] = part.value;
+    return result;
+  }, {});
+  const dayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  return {
+    day: dayMap[parts.weekday],
+    time: `${parts.hour}:${parts.minute}`,
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+  };
+}
+
+export function scheduledRunKey(schedule: ScheduleRecord, now = new Date()) {
+  const local = formatLocalParts(now, schedule.timezone);
+  const expectedTime = String(schedule.local_time).slice(0, 5);
+  if (!schedule.enabled || local.time !== expectedTime || !schedule.days_of_week.includes(local.day)) return null;
+  return `${local.date}T${local.time}@${schedule.timezone}`;
+}
+
+export function automationConfiguration() {
+  const telegramToken = Deno.env.get('TELEGRAM_BOT_TOKEN') || '';
+  const telegramChatId = Deno.env.get('TELEGRAM_CHAT_ID') || '';
+  const geminiKey = Deno.env.get('GEMINI_API_KEY') || '';
+  return {
+    telegramToken,
+    telegramChatId,
+    geminiKey,
+    telegram: Boolean(telegramToken && telegramChatId),
+    gemini: Boolean(geminiKey),
+    ready: Boolean(telegramToken && telegramChatId && geminiKey),
+  };
+}
+
+export function safeDestination(chatId: string) {
+  if (!chatId) return null;
+  if (chatId.startsWith('@')) return chatId;
+  return chatId.length > 5 ? `••••${chatId.slice(-4)}` : 'configured chat';
+}
+
+interface GeneratedQuestion {
+  type: QuestionType;
+  title: string;
+  passage?: string;
+  question_text: string;
+  options: Array<{ id: number; text: string }>;
+  correct_option: number;
+  correct_answer: string;
+  explanation_mm: string;
+  transcript_kr?: string;
+  speaker_mode?: 'single' | 'double';
+  vocabulary?: Array<{ word: string; meaning: string }>;
+}
+
+async function chapterContext(chapter: number) {
+  const [chapters, pages, items] = await Promise.all([
+    adminRest(`chapters?select=chapter_number,book,title_ko,title_mm,section_name&chapter_number=eq.${chapter}&limit=1`),
+    adminRest(`chapter_textbook_pages?select=page_in_chapter,section_type,content_text&chapter_number=eq.${chapter}&is_generation_context=eq.true&order=page_in_chapter.asc&limit=20`),
+    adminRest(`chapter_knowledge_items?select=knowledge_type,label_ko,label_mm,content_ko,content_mm,examples,difficulty&chapter_number=eq.${chapter}&status=in.(verified,active)&order=priority.asc&limit=180`),
+  ]);
+  const chapterRow = Array.isArray(chapters) ? chapters[0] : null;
+  const pageRows = Array.isArray(pages) ? pages : [];
+  const itemRows = Array.isArray(items) ? items : [];
+  if (!chapterRow || (!pageRows.length && !itemRows.length)) throw new Error(`Chapter ${chapter} has no approved source material.`);
+  const source = [
+    `Chapter ${chapter}: ${cleanText(chapterRow.title_ko)} / ${cleanText(chapterRow.title_mm)}`,
+    ...pageRows.map((page: any) => `[Official page ${page.page_in_chapter}, ${cleanText(page.section_type)}]\n${String(page.content_text || '')}`),
+    '[Verified knowledge]',
+    ...itemRows.map((item: any) => `[${cleanText(item.knowledge_type)}] ${cleanText(item.label_ko)} — ${cleanText(item.content_ko || item.content_mm)} ${JSON.stringify(item.examples || []).slice(0, 800)}`),
+  ].join('\n\n').slice(0, 55_000);
+  return { chapter: chapterRow, source };
+}
+
+function planInstruction(plan: ChapterPlan) {
+  if (plan.mode === 'smart') {
+    return `Smart mode: inspect the full source and create exactly ${plan.totalCount} questions. Choose only from: ${plan.allowedTypes.join(', ')}. Allocate types according to what the chapter teaches best, while using more than one type when the source supports it.`;
+  }
+  return `Fixed mode: create exactly this count by type: ${QUESTION_TYPES.map((type) => `${type}=${plan.counts[type]}`).join(', ')}.`;
+}
+
+function generationPrompt(schedule: ScheduleRecord, plan: ChapterPlan, source: string) {
+  return `You are the MT EPS TOPIK server-side question writer for Myanmar learners.
+Create original practice questions using ONLY the approved chapter source below.
+${planInstruction(plan)}
+Difficulty: ${schedule.difficulty}.
+
+Rules:
+- Return valid JSON only: {"questions":[...]}.
+- type must be one of vocab, grammar, blank, reading, listening.
+- Every question must have exactly four distinct Korean answer choices and exactly one correct answer.
+- correct_option is an integer from 1 through 4 and correct_answer exactly matches that choice.
+- Write natural, accurate Korean. Write explanations in clear Myanmar language.
+- For reading, use passage. For blank, include a visible ____ in passage or question_text.
+- For listening, include transcript_kr and speaker_mode (single or double). For double dialogue, label turns Man: and Woman:.
+- Do not reproduce a long textbook passage. Build a new exam-style item from the chapter facts.
+- Keep question_text under 220 characters, every option under 90, passage/transcript under 700, and explanation_mm under 600.
+- Silently solve and check each item before returning it. Remove ambiguous distractors.
+
+Question object:
+{"type":"reading","title":"...","passage":"...","question_text":"...","options":[{"id":1,"text":"..."},{"id":2,"text":"..."},{"id":3,"text":"..."},{"id":4,"text":"..."}],"correct_option":1,"correct_answer":"...","explanation_mm":"...","transcript_kr":"optional","speaker_mode":"optional","vocabulary":[{"word":"...","meaning":"..."}]}
+
+APPROVED CHAPTER SOURCE:
+${source}`;
+}
+
+function extractGeminiText(payload: any) {
+  return (payload?.candidates?.[0]?.content?.parts || []).map((part: any) => part?.text || '').join('').trim();
+}
+
+async function callGeminiJson(prompt: string, apiKey: string) {
+  const model = Deno.env.get('GEMINI_MODEL') || 'gemini-2.5-flash';
+  let lastError = '';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.45, responseMimeType: 'application/json' },
+      }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (response.ok) return extractGeminiText(payload);
+    lastError = cleanText(payload?.error?.message || `Gemini request failed (${response.status})`, 800);
+    if (attempt === 0 && (response.status === 429 || response.status >= 500)) await new Promise((resolve) => setTimeout(resolve, 1500));
+    else break;
+  }
+  throw new Error(lastError || 'Gemini did not return a response.');
+}
+
+function parseJson(text: string) {
+  const cleaned = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  return JSON.parse(cleaned);
+}
+
+function normalizeGeneratedQuestion(raw: any): GeneratedQuestion | null {
+  const normalizedType = raw?.type === 'vocabulary' ? 'vocab' : raw?.type;
+  if (!QUESTION_TYPES.includes(normalizedType)) return null;
+  const options = (Array.isArray(raw?.options) ? raw.options : []).slice(0, 4).map((option: any, index: number) => ({
+    id: index + 1,
+    text: cleanText(option?.text ?? option, 100),
+  }));
+  if (options.length !== 4 || options.some((option) => !option.text) || new Set(options.map((option) => option.text.toLowerCase())).size !== 4) return null;
+  let correctOption = Number(raw?.correct_option ?? raw?.correctOption);
+  const answerText = cleanText(raw?.correct_answer ?? raw?.correctAnswer, 100);
+  if (!Number.isInteger(correctOption) || correctOption < 1 || correctOption > 4) {
+    const match = options.find((option) => option.text === answerText);
+    correctOption = match?.id || 0;
+  }
+  if (!correctOption) return null;
+  const questionText = cleanText(raw?.question_text ?? raw?.question, 300);
+  if (!questionText) return null;
+  return {
+    type: normalizedType,
+    title: cleanText(raw?.title || `${normalizedType} practice`, 160),
+    passage: cleanText(raw?.passage, 1000) || undefined,
+    question_text: questionText,
+    options,
+    correct_option: correctOption,
+    correct_answer: options[correctOption - 1].text,
+    explanation_mm: cleanText(raw?.explanation_mm ?? raw?.explanation, 800),
+    transcript_kr: cleanText(raw?.transcript_kr, 1000) || undefined,
+    speaker_mode: raw?.speaker_mode === 'double' ? 'double' : raw?.speaker_mode === 'single' ? 'single' : undefined,
+    vocabulary: (Array.isArray(raw?.vocabulary) ? raw.vocabulary : []).slice(0, 8).map((item: any) => ({ word: cleanText(item?.word, 80), meaning: cleanText(item?.meaning, 160) })).filter((item: any) => item.word),
+  };
+}
+
+async function generateChapterQuestions(schedule: ScheduleRecord, plan: ChapterPlan, apiKey: string) {
+  const context = await chapterContext(plan.chapter);
+  const rawText = await callGeminiJson(generationPrompt(schedule, plan, context.source), apiKey);
+  const parsed = parseJson(rawText);
+  const candidates = Array.isArray(parsed) ? parsed : parsed?.questions;
+  if (!Array.isArray(candidates)) throw new Error(`Chapter ${plan.chapter} returned no question array.`);
+  const normalized = candidates.map(normalizeGeneratedQuestion).filter((item: GeneratedQuestion | null): item is GeneratedQuestion => Boolean(item));
+  if (plan.mode === 'smart') return normalized.filter((item) => plan.allowedTypes.includes(item.type)).slice(0, plan.totalCount);
+  const used = emptyCounts();
+  return normalized.filter((item) => {
+    if (used[item.type] >= plan.counts[item.type]) return false;
+    used[item.type] += 1;
+    return true;
+  });
+}
+
+async function sha256(value: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function questionHash(chapter: number, item: GeneratedQuestion) {
+  return sha256([
+    chapter,
+    item.type,
+    item.passage || '',
+    item.transcript_kr || '',
+    item.question_text,
+    ...item.options.map((option) => option.text),
+    item.correct_answer,
+  ].join('|').toLowerCase().replace(/\s+/g, ' ').trim());
+}
+
+async function saveQuestion(schedule: ScheduleRecord, runId: string, jobId: string, chapter: number, item: GeneratedQuestion, exactHash: string) {
+  const questionRows = await adminRest('questions', {
+    method: 'POST',
+    headers: { Prefer: 'return=representation' },
+    body: JSON.stringify({
+      content_id: `telegram-${schedule.id.slice(0, 8)}-${crypto.randomUUID()}`,
+      chapter_number: chapter,
+      generation_job_id: jobId,
+      skill: item.type === 'vocab' ? 'vocabulary' : item.type,
+      question_family: item.type === 'listening' ? 'telegram_listening' : 'telegram_quiz',
+      difficulty: schedule.difficulty === 'mixed' ? null : schedule.difficulty,
+      title: item.title,
+      passage: item.passage || null,
+      question_text: item.question_text,
+      speaker_mode: item.speaker_mode || null,
+      generation_method: 'telegram_automation',
+      verification_status: 'gemini_verified',
+      status: 'verified',
+      exact_hash: exactHash,
+      semantic_group: `telegram:${chapter}:${item.type}`,
+      quality_score: 80,
+      source_input: `Telegram schedule: ${schedule.name}`,
+      content_payload: item,
+    }),
+  });
+  const question = Array.isArray(questionRows) ? questionRows[0] : null;
+  if (!question?.id) throw new Error('Question insert returned no ID.');
+  await Promise.all([
+    adminRest('question_options', {
+      method: 'POST',
+      body: JSON.stringify(item.options.map((option) => ({ question_id: question.id, position: option.id, option_text: option.text }))),
+    }),
+    adminRest('question_solutions', {
+      method: 'POST',
+      body: JSON.stringify({
+        question_id: question.id,
+        correct_option_position: item.correct_option,
+        correct_answer: item.correct_answer,
+        explanation_mm: item.explanation_mm,
+        transcript_kr: item.transcript_kr || null,
+        vocabulary: item.vocabulary || [],
+        solution_metadata: { generated_for: 'telegram', schedule_id: schedule.id, run_id: runId },
+      }),
+    }),
+    adminRest('publish_targets', {
+      method: 'POST',
+      body: JSON.stringify({ question_id: question.id, target: 'telegram', status: 'queued', metadata: { schedule_id: schedule.id, run_id: runId } }),
+    }),
+    adminRest('telegram_run_items', {
+      method: 'POST',
+      body: JSON.stringify({ run_id: runId, question_id: question.id, chapter_number: chapter, question_type: item.type, status: 'generated' }),
+    }),
+  ]);
+  return question.id as string;
+}
+
+const captions: Record<QuestionType, Record<string, string[]>> = {
+  vocab: {
+    friendly: ['🌱 오늘의 어휘 한 걸음', '🧠 စကားလုံးလေး စမ်းကြည့်မယ်', '✨ Vocabulary time'],
+    exam: ['📘 EPS-TOPIK 어휘 문제', '📝 어휘 실전 연습'],
+    challenge: ['🔥 Vocabulary Challenge', '⚡ ဒီစကားလုံး သိလား'],
+  },
+  grammar: {
+    friendly: ['🧩 문법을 맞춰 보세요', '🌿 Grammar practice'],
+    exam: ['📘 EPS-TOPIK 문법 문제', '📝 문법 실전 연습'],
+    challenge: ['🔥 Grammar Challenge', '⚡ မှန်တဲ့ grammar ကိုရွေးပါ'],
+  },
+  blank: {
+    friendly: ['✍️ 빈칸을 완성해 보세요', '🌱 Blank practice'],
+    exam: ['📘 EPS-TOPIK 빈칸 문제', '📝 빈칸 실전 연습'],
+    challenge: ['🔥 Fill the Blank', '⚡ အလွတ်နေရာ ဖြည့်မယ်'],
+  },
+  reading: {
+    friendly: ['📖 천천히 읽고 골라 보세요', '🌿 Reading practice'],
+    exam: ['📘 EPS-TOPIK 읽기 문제', '📝 읽기 실전 연습'],
+    challenge: ['🔥 Reading Challenge', '⚡ ဖတ်ပြီး အဖြေရွေးပါ'],
+  },
+  listening: {
+    friendly: ['🎧 잘 듣고 골라 보세요', '🌿 Listening practice'],
+    exam: ['🎧 EPS-TOPIK 듣기 문제', '📝 듣기 실전 연습'],
+    challenge: ['🔥 Listening Challenge', '⚡ နားထောင်ပြီး ဖြေပါ'],
+  },
+};
+
+function captionFor(type: QuestionType, chapter: number, index: number, style: string) {
+  const selectedStyle = style === 'mixed' ? (['friendly', 'exam', 'challenge'] as const)[(chapter + index) % 3] : style;
+  const choices = captions[type][selectedStyle] || captions[type].friendly;
+  return `${choices[(chapter * 7 + index) % choices.length]} · Chapter ${chapter}`;
+}
+
+function escapeHtml(value: string) {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+async function telegramApi(method: string, token: string, payload: Record<string, unknown> | FormData) {
+  const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: 'POST',
+    headers: payload instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
+    body: payload instanceof FormData ? payload : JSON.stringify(payload),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data?.ok) throw new Error(cleanText(data?.description || `Telegram ${method} failed (${response.status})`, 500));
+  return data.result;
+}
+
+export async function sendTelegramTestMessage() {
+  const config = automationConfiguration();
+  if (!config.telegram) throw new Error('TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are not configured in Supabase.');
+  await telegramApi('sendMessage', config.telegramToken, {
+    chat_id: config.telegramChatId,
+    text: '✅ MT EPS TOPIK Telegram automation is connected.',
+  });
+  return 'Test message sent to Telegram.';
+}
+
+function pcmToWav(pcm: Uint8Array, sampleRate = 24_000) {
+  const buffer = new ArrayBuffer(44 + pcm.length);
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  const write = (offset: number, value: string) => [...value].forEach((char, index) => view.setUint8(offset + index, char.charCodeAt(0)));
+  write(0, 'RIFF'); view.setUint32(4, 36 + pcm.length, true); write(8, 'WAVE'); write(12, 'fmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  write(36, 'data'); view.setUint32(40, pcm.length, true); bytes.set(pcm, 44);
+  return bytes;
+}
+
+async function generateListeningWav(transcript: string, apiKey: string) {
+  const model = Deno.env.get('GEMINI_TTS_MODEL') || 'gemini-3.1-flash-tts-preview';
+  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: `Read this Korean EPS-TOPIK listening script clearly at a natural exam pace. Do not add any words.\n\n${transcript}` }] }],
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: Deno.env.get('GEMINI_TTS_VOICE') || 'Kore' } } },
+      },
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(cleanText(data?.error?.message || `Gemini TTS failed (${response.status})`, 500));
+  const inline = (data?.candidates?.[0]?.content?.parts || []).find((part: any) => part?.inlineData?.data)?.inlineData;
+  if (!inline?.data) throw new Error('Gemini TTS returned no audio.');
+  const binary = atob(inline.data);
+  const pcm = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  return pcmToWav(pcm);
+}
+
+async function publishQuestion(chapter: number, item: GeneratedQuestion, index: number, style: string, config: ReturnType<typeof automationConfiguration>) {
+  const caption = captionFor(item.type, chapter, index, style);
+  if (item.type === 'listening' && item.transcript_kr) {
+    try {
+      const wav = await generateListeningWav(item.transcript_kr, config.geminiKey);
+      const form = new FormData();
+      form.append('chat_id', config.telegramChatId);
+      form.append('caption', caption);
+      form.append('document', new Blob([wav], { type: 'audio/wav' }), `chapter-${chapter}-listening.wav`);
+      await telegramApi('sendDocument', config.telegramToken, form);
+    } catch (error) {
+      await telegramApi('sendMessage', config.telegramToken, {
+        chat_id: config.telegramChatId,
+        parse_mode: 'HTML',
+        text: `<b>${escapeHtml(caption)}</b>\n\n🎧 ${escapeHtml(item.transcript_kr)}`.slice(0, 4000),
+      });
+    }
+  } else if (item.passage) {
+    await telegramApi('sendMessage', config.telegramToken, {
+      chat_id: config.telegramChatId,
+      parse_mode: 'HTML',
+      text: `<b>${escapeHtml(caption)}</b>\n\n${escapeHtml(item.passage)}`.slice(0, 4000),
+    });
+  }
+  const pollHeading = item.passage || item.type === 'listening' ? item.question_text : `${caption}\n\n${item.question_text}`;
+  const message = await telegramApi('sendPoll', config.telegramToken, {
+    chat_id: config.telegramChatId,
+    question: cleanText(pollHeading, 300),
+    options: item.options.map((option) => option.text),
+    type: 'quiz',
+    correct_option_ids: [item.correct_option - 1],
+    explanation: cleanText(item.explanation_mm || `အဖြေမှန်: ${item.correct_answer}`, 200),
+    is_anonymous: true,
+  });
+  return String(message?.message_id || '');
+}
+
+async function mapLimit<T, R>(items: T[], limit: number, worker: (item: T, index: number) => Promise<R>): Promise<Array<PromiseSettledResult<R>>> {
+  const results: Array<PromiseSettledResult<R>> = new Array(items.length);
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      try { results[index] = { status: 'fulfilled', value: await worker(items[index], index) }; }
+      catch (reason) { results[index] = { status: 'rejected', reason }; }
+    }
+  }));
+  return results;
+}
+
+async function updateRun(runId: string, values: Record<string, unknown>) {
+  const rows = await adminRest(`telegram_schedule_runs?id=eq.${runId}`, {
+    method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(values),
+  });
+  return Array.isArray(rows) ? rows[0] : null;
+}
+
+async function createRun(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string) {
+  const total = requestedCount(schedule);
+  const rows = await adminRest('telegram_schedule_runs?on_conflict=schedule_id,run_key', {
+    method: 'POST',
+    headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
+    body: JSON.stringify({ schedule_id: schedule.id, run_key: runKey, trigger, requested_count: total }),
+  });
+  return Array.isArray(rows) ? rows[0] || null : null;
+}
+
+export async function executeSchedule(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string) {
+  const run = await createRun(schedule, trigger, runKey);
+  if (!run) return null;
+  const config = automationConfiguration();
+  const total = requestedCount(schedule);
+  let jobId = '';
+  try {
+    await updateRun(run.id, { status: 'running', started_at: new Date().toISOString() });
+    const jobRows = await adminRest('generation_jobs', {
+      method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({
+        job_type: 'telegram_schedule', requested_count: total, status: 'running', started_at: new Date().toISOString(),
+        input_payload: { schedule_id: schedule.id, trigger, chapter_plans: schedule.chapter_plans },
+      }),
+    });
+    jobId = Array.isArray(jobRows) ? String(jobRows[0]?.id || '') : '';
+    if (jobId) await updateRun(run.id, { generation_job_id: jobId });
+    if (!config.ready) throw new Error('Supabase needs TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, and GEMINI_API_KEY before a run can publish.');
+
+    const batches = await mapLimit(schedule.chapter_plans, 3, async (plan) => ({
+      chapter: plan.chapter,
+      expected: plan.mode === 'smart' ? plan.totalCount : QUESTION_TYPES.reduce((sum, type) => sum + plan.counts[type], 0),
+      questions: await generateChapterQuestions(schedule, plan, config.geminiKey),
+    }));
+    let generated = 0;
+    let published = 0;
+    let duplicates = 0;
+    let failed = 0;
+    const errors: string[] = [];
+    let itemIndex = 0;
+
+    for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
+      const batch = batches[batchIndex];
+      if (batch.status === 'rejected') {
+        const reason = cleanText((batch.reason as any)?.message || batch.reason, 500);
+        errors.push(reason);
+        const plan = schedule.chapter_plans[batchIndex];
+        failed += plan.mode === 'smart' ? plan.totalCount : QUESTION_TYPES.reduce((sum, type) => sum + plan.counts[type], 0);
+        continue;
+      }
+      generated += batch.value.questions.length;
+      failed += Math.max(0, batch.value.expected - batch.value.questions.length);
+      for (const item of batch.value.questions) {
+        itemIndex += 1;
+        let questionId = '';
+        try {
+          const exactHash = await questionHash(batch.value.chapter, item);
+          const existing = await adminRest(`questions?select=id&exact_hash=eq.${exactHash}&limit=1`);
+          if (Array.isArray(existing) && existing[0]?.id) {
+            duplicates += 1;
+            await adminRest('telegram_run_items', {
+              method: 'POST',
+              body: JSON.stringify({ run_id: run.id, question_id: existing[0].id, chapter_number: batch.value.chapter, question_type: item.type, status: 'duplicate' }),
+            }).catch(() => null);
+            continue;
+          }
+          questionId = await saveQuestion(schedule, run.id, jobId, batch.value.chapter, item, exactHash);
+          const messageId = await publishQuestion(batch.value.chapter, item, itemIndex, schedule.caption_style, config);
+          published += 1;
+          const publishedAt = new Date().toISOString();
+          await Promise.all([
+            adminRest(`telegram_run_items?run_id=eq.${run.id}&question_id=eq.${questionId}`, { method: 'PATCH', body: JSON.stringify({ status: 'published', telegram_message_id: messageId }) }),
+            adminRest(`publish_targets?question_id=eq.${questionId}&target=eq.telegram`, { method: 'PATCH', body: JSON.stringify({ status: 'published', external_id: messageId, published_at: publishedAt }) }),
+            adminRest(`questions?id=eq.${questionId}`, { method: 'PATCH', body: JSON.stringify({ status: 'published', published_at: publishedAt }) }),
+          ]);
+        } catch (error: any) {
+          failed += 1;
+          const reason = cleanText(error?.message || error, 500);
+          errors.push(`Chapter ${batch.value.chapter}: ${reason}`);
+          if (questionId) {
+            await Promise.all([
+              adminRest(`telegram_run_items?run_id=eq.${run.id}&question_id=eq.${questionId}`, { method: 'PATCH', body: JSON.stringify({ status: 'failed', error: reason }) }).catch(() => null),
+              adminRest(`publish_targets?question_id=eq.${questionId}&target=eq.telegram`, { method: 'PATCH', body: JSON.stringify({ status: 'failed', metadata: { schedule_id: schedule.id, run_id: run.id, error: reason } }) }).catch(() => null),
+            ]);
+          }
+        }
+      }
+    }
+
+    const status = published > 0 && failed === 0 && duplicates === 0 && published === total ? 'completed' : published > 0 ? 'partial' : 'failed';
+    const completedAt = new Date().toISOString();
+    const result = { chapters: schedule.chapter_plans.length, errors: errors.slice(0, 20) };
+    const updated = await updateRun(run.id, {
+      status, generated_count: generated, published_count: published, duplicate_count: duplicates,
+      failed_count: failed, result, error: errors.length ? errors.join('\n').slice(0, 4000) : null, completed_at: completedAt,
+    });
+    await Promise.all([
+      adminRest(`telegram_schedules?id=eq.${schedule.id}`, { method: 'PATCH', body: JSON.stringify({ last_run_at: completedAt, last_run_status: status }) }),
+      jobId ? adminRest(`generation_jobs?id=eq.${jobId}`, { method: 'PATCH', body: JSON.stringify({ status: status === 'failed' ? 'failed' : 'completed', output_summary: { generated, published, duplicates, failed }, error_message: errors.length ? errors.join('\n').slice(0, 4000) : null, completed_at: completedAt }) }) : Promise.resolve(null),
+    ]);
+    return runToClient(updated || { ...run, status, generated_count: generated, published_count: published, duplicate_count: duplicates, failed_count: failed, error: errors.join('\n'), completed_at: completedAt });
+  } catch (error: any) {
+    const reason = cleanText(error?.message || error, 2000);
+    const completedAt = new Date().toISOString();
+    const updated = await updateRun(run.id, { status: 'failed', failed_count: total, error: reason, completed_at: completedAt });
+    await Promise.all([
+      adminRest(`telegram_schedules?id=eq.${schedule.id}`, { method: 'PATCH', body: JSON.stringify({ last_run_at: completedAt, last_run_status: 'failed' }) }).catch(() => null),
+      jobId ? adminRest(`generation_jobs?id=eq.${jobId}`, { method: 'PATCH', body: JSON.stringify({ status: 'failed', error_message: reason, completed_at: completedAt }) }).catch(() => null) : Promise.resolve(null),
+    ]);
+    throw Object.assign(new Error(reason), { run: runToClient(updated || { ...run, status: 'failed', failed_count: total, error: reason, completed_at: completedAt }) });
+  }
+}

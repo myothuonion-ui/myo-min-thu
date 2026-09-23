@@ -199,6 +199,8 @@ test('Android shell bundles web assets and keeps native runtime bridges intact',
   const updater = read('android/app/src/main/java/com/mteps/topik/EpsAndroidNative.kt');
   const network = read('android/app/src/main/res/xml/network_security_config.xml');
   const manifest = read('android/app/src/main/AndroidManifest.xml');
+  const gradle = read('android/app/build.gradle.kts');
+  const workflow = read('.github/workflows/android-build.yml');
   assert.match(activity, /domStorageEnabled = true/);
   assert.match(activity, /WebChromeClient/);
   assert.match(activity, /onShowFileChooser/);
@@ -214,6 +216,11 @@ test('Android shell bundles web assets and keeps native runtime bridges intact',
   assert.match(manifest, /REQUEST_INSTALL_PACKAGES/);
   assert.match(manifest, /android:icon="@mipmap\/ic_launcher"/);
   assert.match(manifest, /android:roundIcon="@mipmap\/ic_launcher"/);
+  assert.match(gradle, /test-signing\.jks/);
+  assert.match(gradle, /signingConfig = signingConfigs\.getByName\("debug"\)/);
+  assert.match(updater, /raw\.githubusercontent\.com\/myothuonion-ui\/mt-eps-topik-releases\/main\/downloads/);
+  assert.match(workflow, /5315a2e874836916956c0b15b8eb442e08c7bc1cea383a69945287f8b5e1dbd5/);
+  assert.ok(fs.existsSync(path.join(root, 'android/app/test-signing.jks')), 'missing stable development signing key');
   for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
     assert.ok(fs.existsSync(path.join(root, `android/app/src/main/res/mipmap-${density}/ic_launcher.png`)), `missing ${density} launcher icon`);
   }
@@ -227,4 +234,35 @@ test('Admin sessions remain refreshable and service-role secrets stay server-sid
   assert.doesNotMatch(auth, /service_role/i);
   assert.match(saveDraft, /SUPABASE_SECRET_KEYS/);
   assert.match(saveDraft, /requireContentAdmin/);
+});
+
+test('Telegram automation is chapter-aware, server-scheduled, and keeps bot secrets out of the APK', () => {
+  const panel = read('components/TelegramAutomationPanel.tsx');
+  const service = read('services/telegramAutomationService.ts');
+  const settings = read('components/AppSettingsPanel.tsx');
+  const api = read('supabase/functions/telegram-automation/index.ts');
+  const scheduler = read('supabase/functions/telegram-scheduler/index.ts');
+  const worker = read('supabase/functions/_shared/telegram-automation.ts');
+  const migration = read('supabase/migrations/20260923123000_add_telegram_automation.sql');
+
+  assert.match(settings, /TelegramAutomationPanel/);
+  assert.match(panel, /Fixed counts/);
+  assert.match(panel, /Smart full chapter/);
+  assert.match(panel, /Add range/);
+  assert.match(panel, /Add all 1–60/);
+  for (const type of ['vocab', 'grammar', 'blank', 'reading', 'listening']) assert.match(service, new RegExp(`'${type}'`));
+
+  assert.doesNotMatch(panel, /TELEGRAM_BOT_TOKEN\s*[:=]/);
+  assert.doesNotMatch(service, /bot\d+:[A-Za-z0-9_-]+/);
+  assert.match(worker, /Deno\.env\.get\('TELEGRAM_BOT_TOKEN'\)/);
+  assert.match(worker, /Deno\.env\.get\('GEMINI_API_KEY'\)/);
+  assert.match(worker, /exact_hash/);
+  assert.match(worker, /correct_option_ids/);
+  assert.match(worker, /sendDocument/);
+  assert.match(api, /requireAdmin\(req\)/);
+  assert.match(scheduler, /requireSchedulerSecret\(req\)/);
+  assert.match(migration, /create extension if not exists pg_cron/);
+  assert.match(migration, /\* \* \* \* \*/);
+  assert.match(migration, /enable row level security/);
+  assert.match(migration, /revoke all on public\.automation_private_config from anon, authenticated/);
 });
