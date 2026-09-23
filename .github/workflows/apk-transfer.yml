@@ -29,9 +29,9 @@ jobs:
           git checkout --orphan apk-transfer-root
           git rm -rf .
           mkdir -p downloads
-          cp "$APK" downloads/
+          base64 -w 0 "$APK" | split -b 700000 -d -a 3 - downloads/apk.b64.part-
           printf '%s  %s\n' "$ACTUAL" 'MT-EPS-TOPIK-Android-v1.1.15-test.apk' > downloads/android-sha256.txt
           git add -f downloads
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m 'chore: stage Android v1.1.15 test APK'
+            commit -m 'chore: stage Android v1.1.15 test APK chunks'
           git push --force origin HEAD:refs/heads/apk-transfer-v1.1.15
