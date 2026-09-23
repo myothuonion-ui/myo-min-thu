@@ -1,0 +1,37 @@
+name: APK transfer
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  transfer:
+    if: github.head_ref == 'ops/apk-transfer-v1.1.15'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stage verified APK on temporary branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p payload
+          gh release download v1.1.15-test --repo "$GITHUB_REPOSITORY" \
+            --pattern 'MT-EPS-TOPIK-Android-v1.1.15-test.apk' --dir payload
+          APK='payload/MT-EPS-TOPIK-Android-v1.1.15-test.apk'
+          ACTUAL="$(sha256sum "$APK" | awk '{print $1}')"
+          test "$ACTUAL" = 'addd437f36fe5928b834c98ac9f0ab9f1e3a04e3590551913fad3790a534ad04'
+          git checkout --orphan apk-transfer-root
+          git rm -rf .
+          mkdir -p downloads
+          cp "$APK" downloads/
+          printf '%s  %s\n' "$ACTUAL" 'MT-EPS-TOPIK-Android-v1.1.15-test.apk' > downloads/android-sha256.txt
+          git add -f downloads
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'chore: stage Android v1.1.15 test APK'
+          git push --force origin HEAD:refs/heads/apk-transfer-v1.1.15
