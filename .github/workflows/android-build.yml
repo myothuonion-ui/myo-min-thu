@@ -27,7 +27,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
+      - name: Prepare Android SDK
+        shell: bash
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -97,6 +107,9 @@ jobs:
           grep -q 'assets/web/index.html' release/android/apk-files.txt
           grep -Eq 'assets/web/assets/.*\.js' release/android/apk-files.txt
           grep -Eq 'assets/web/assets/.*\.css' release/android/apk-files.txt
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          "$APKSIGNER" verify --verbose --print-certs "$APK" | tee release/android/apk-signing.txt
+          grep -qi '5315a2e874836916956c0b15b8eb442e08c7bc1cea383a69945287f8b5e1dbd5' release/android/apk-signing.txt
 
       - name: Upload Android artifact
         continue-on-error: true

@@ -11,8 +11,8 @@ android {
         applicationId = "com.mteps.topik"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13003
-        versionName = "1.1.14"
+        versionCode = 13004
+        versionName = "1.1.15"
     }
 
     val releaseStorePath = System.getenv("ANDROID_KEYSTORE_PATH")
@@ -26,6 +26,14 @@ android {
         file(releaseStorePath).exists()
 
     signingConfigs {
+        getByName("debug") {
+            // Public development-only key. It gives every .dev GitHub build the
+            // same certificate so future test APKs can update in place.
+            storeFile = file("test-signing.jks")
+            storePassword = "mt-eps-topik-test"
+            keyAlias = "mt-eps-test"
+            keyPassword = "mt-eps-topik-test"
+        }
         if (hasReleaseSigning) {
             create("release") {
                 storeFile = file(releaseStorePath!!)
@@ -40,6 +48,7 @@ android {
         debug {
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-test"
+            signingConfig = signingConfigs.getByName("debug")
         }
         release {
             isMinifyEnabled = false

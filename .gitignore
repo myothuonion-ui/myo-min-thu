@@ -18,6 +18,7 @@ supabase/.temp/
 android/.gradle/
 android/app/build/
 android/app/src/main/assets/web/
+android/app/release.jks
 
 # Environment secrets
 .env
