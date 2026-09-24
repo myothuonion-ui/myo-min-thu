@@ -138,3 +138,32 @@ jobs:
             "release/android/MT-EPS-TOPIK-Android-v${APP_VERSION}-test.apk" \
             "release/android/android-sha256.txt" \
             --clobber
+
+      - name: Stage Android test APK transfer chunks
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TRANSFER_BRANCH="apk-transfer-v${APP_VERSION}"
+          APK="release/android/MT-EPS-TOPIK-Android-v${APP_VERSION}-test.apk"
+          WORK_DIR="/tmp/mt-eps-apk-transfer"
+
+          rm -rf "$WORK_DIR"
+          mkdir -p "$WORK_DIR/chunks"
+          base64 -w 0 "$APK" > "$WORK_DIR/apk.b64"
+          split -b 60000 -d -a 3 --additional-suffix=.txt             "$WORK_DIR/apk.b64" "$WORK_DIR/chunks/part-"
+          sha256sum "$APK" | awk '{print $1}' > "$WORK_DIR/sha256.txt"
+          stat -c '%s' "$APK" > "$WORK_DIR/size.txt"
+          find "$WORK_DIR/chunks" -type f -printf '%f\n' | sort > "$WORK_DIR/chunks.txt"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --orphan "$TRANSFER_BRANCH"
+          git rm -rf .
+          mkdir -p apk-transfer
+          cp -R "$WORK_DIR/chunks" apk-transfer/
+          cp "$WORK_DIR/sha256.txt" "$WORK_DIR/size.txt" "$WORK_DIR/chunks.txt" apk-transfer/
+          printf '%s\n'             "version=${APP_VERSION}"             "source_sha=${GITHUB_SHA}"             "apk=MT-EPS-TOPIK-Android-v${APP_VERSION}-test.apk"             > apk-transfer/manifest.txt
+          git add apk-transfer
+          git commit -m "chore: stage Android v${APP_VERSION} APK transfer"
+          git push --force origin "HEAD:refs/heads/$TRANSFER_BRANCH"
