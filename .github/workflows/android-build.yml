@@ -159,7 +159,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch --orphan "$TRANSFER_BRANCH"
-          git rm -rf .
+          git rm -rf . || true
           mkdir -p apk-transfer
           cp -R "$WORK_DIR/chunks" apk-transfer/
           cp "$WORK_DIR/sha256.txt" "$WORK_DIR/size.txt" "$WORK_DIR/chunks.txt" apk-transfer/
