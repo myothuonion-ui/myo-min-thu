@@ -76,8 +76,8 @@ export const TelegramAutomationPanel: React.FC = () => {
   const [bulkPlan, setBulkPlan] = useState<TelegramChapterPlan>(createDefaultChapterPlan(1));
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [rangeFrom, setRangeFrom] = useState(1);
-  const [rangeTo, setRangeTo] = useState(5);
+  const [rangeFrom, setRangeFrom] = useState('1');
+  const [rangeTo, setRangeTo] = useState('5');
   const [connectionName, setConnectionName] = useState('My EPS Channel');
   const [botToken, setBotToken] = useState('');
   const [chatId, setChatId] = useState('');
@@ -107,6 +107,10 @@ export const TelegramAutomationPanel: React.FC = () => {
   const chaptersThisRun = draft.chapterStrategy === 'all'
     ? draft.chapterPlans.length
     : Math.min(draft.chapterPlans.length, positiveInteger(draft.chaptersPerRun));
+  const postTimes = draft.postTimes?.length ? draft.postTimes : [draft.localTime];
+  const postsThisRun = draft.maxPostsPerRun == null
+    ? totalQuestions
+    : Math.min(totalQuestions, positiveInteger(draft.maxPostsPerRun));
   const recentRunBySchedule = useMemo(() => {
     const map = new Map<string, TelegramAutomationDashboard['recentRuns'][number]>();
     for (const run of dashboard?.recentRuns || []) if (!map.has(run.scheduleId)) map.set(run.scheduleId, run);
@@ -125,23 +129,58 @@ export const TelegramAutomationPanel: React.FC = () => {
   };
 
   const addRange = (all = false) => {
-    const start = all ? 1 : Math.min(rangeFrom, rangeTo);
-    const end = all ? 60 : Math.max(rangeFrom, rangeTo);
+    const rawFrom = all ? 1 : Number.parseInt(rangeFrom, 10);
+    const rawTo = all ? 60 : Number.parseInt(rangeTo, 10);
+    if (!Number.isInteger(rawFrom) || !Number.isInteger(rawTo)) {
+      setMessage('Enter chapter numbers from 1 to 60.');
+      return;
+    }
+    const start = Math.max(1, Math.min(60, Math.min(rawFrom, rawTo)));
+    const end = Math.max(1, Math.min(60, Math.max(rawFrom, rawTo)));
+    setRangeFrom(String(start));
+    setRangeTo(String(end));
     setDraft((current) => {
-      const byChapter = new Map<number, TelegramChapterPlan>(current.chapterPlans.map((plan) => [plan.chapter, plan]));
-      for (let chapter = Math.max(1, start); chapter <= Math.min(60, end); chapter += 1) {
-        if (!byChapter.has(chapter)) byChapter.set(chapter, cloneChapterPlan(bulkPlan, chapter));
-      }
-      return { ...current, chapterPlans: [...byChapter.values()].sort((a, b) => a.chapter - b.chapter) };
+      const existing = new Map<number, TelegramChapterPlan>(current.chapterPlans.map((plan) => [plan.chapter, plan]));
+      const chapterPlans = Array.from({ length: end - start + 1 }, (_, index) => start + index)
+        .map((chapter) => existing.get(chapter) || cloneChapterPlan(bulkPlan, chapter));
+      return { ...current, chapterPlans };
     });
+    setMessage(all ? 'Selected all 60 chapters.' : `Selected Chapters ${start}–${end}. The previous chapter selection was replaced.`);
   };
 
   const applyTemplateToAll = () => {
+    const chapterCount = draft.chapterPlans.length;
     setDraft((current) => ({
       ...current,
       chapterPlans: current.chapterPlans.map((plan) => cloneChapterPlan(bulkPlan, plan.chapter)),
     }));
-    setMessage('Question template applied to every selected chapter. You can still customize individual chapters below.');
+    setMessage(`Applied the ${planQuestionCount(bulkPlan)}-question template to all ${chapterCount} selected chapter(s). Press Save schedule to keep it.`);
+  };
+
+  const updatePostTime = (index: number, value: string) => {
+    setDraft((current) => {
+      const times = [...(current.postTimes?.length ? current.postTimes : [current.localTime])];
+      times[index] = value;
+      return { ...current, postTimes: times, localTime: times[0] || current.localTime };
+    });
+  };
+
+  const addPostTime = () => {
+    setDraft((current) => {
+      const times = [...(current.postTimes?.length ? current.postTimes : [current.localTime])];
+      const last = times[times.length - 1] || '20:00';
+      const [hour, minute] = last.split(':').map(Number);
+      const next = `${String((hour + 1) % 24).padStart(2, '0')}:${String(minute || 0).padStart(2, '0')}`;
+      return { ...current, postTimes: [...times, next] };
+    });
+  };
+
+  const removePostTime = (index: number) => {
+    setDraft((current) => {
+      const times = (current.postTimes?.length ? current.postTimes : [current.localTime]).filter((_, item) => item !== index);
+      const nextTimes = times.length ? times : ['20:00'];
+      return { ...current, postTimes: nextTimes, localTime: nextTimes[0] };
+    });
   };
 
   const connect = async () => {
@@ -314,7 +353,7 @@ export const TelegramAutomationPanel: React.FC = () => {
               return (
                 <button key={schedule.id} type="button" onClick={() => setDraft(schedule)} className={`rounded-2xl border p-3 text-left ${draft.id === schedule.id ? 'border-sky-400 bg-sky-50' : 'border-slate-200 bg-white'}`}>
                   <div className="flex items-center justify-between gap-2"><span className="truncate text-sm font-black text-slate-900">{schedule.name}</span><span className={`rounded-full px-2 py-1 text-[10px] font-black ${schedule.enabled ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{schedule.enabled ? 'ON' : 'OFF'}</span></div>
-                  <div className="mt-1 text-[11px] font-semibold text-slate-500">{schedule.localTime} · {schedule.timezone} · {schedule.chapterPlans.length} selected</div>
+                  <div className="mt-1 text-[11px] font-semibold text-slate-500">{(schedule.postTimes?.length ? schedule.postTimes : [schedule.localTime]).join(', ')} · {schedule.timezone} · {schedule.chapterPlans.length} selected</div>
                   <div className="mt-1 text-[10px] font-bold text-slate-500">{strategyLabels[schedule.chapterStrategy]}{schedule.chapterStrategy === 'all' ? '' : ` · ${schedule.chaptersPerRun}/run`}</div>
                   {run && <div className="mt-1 text-[10px] font-bold text-slate-500">Last: {run.status} · {runSummary(run)}</div>}
                 </button>
@@ -328,10 +367,18 @@ export const TelegramAutomationPanel: React.FC = () => {
       <div className="rounded-2xl border border-slate-200 bg-white p-4">
         <div className="flex items-center gap-2 text-base font-black text-slate-950"><CalendarDaysIcon className="h-5 w-5 text-sky-600" /> Schedule</div>
         <label className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Schedule name</span><input value={draft.name} maxLength={80} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} className={inputClass} /></label>
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Timezone</span><select value={draft.timezone} onChange={(event) => setDraft((current) => ({ ...current, timezone: event.target.value as TelegramSchedule['timezone'] }))} className={inputClass}><option value="Asia/Seoul">Korea · Seoul</option><option value="Asia/Yangon">Myanmar · Yangon</option><option value="UTC">UTC</option></select></label>
-          <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Post time</span><input type="time" value={draft.localTime} onChange={(event) => setDraft((current) => ({ ...current, localTime: event.target.value }))} className={inputClass} /></label>
+        <label className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Timezone</span><select value={draft.timezone} onChange={(event) => setDraft((current) => ({ ...current, timezone: event.target.value as TelegramSchedule['timezone'] }))} className={inputClass}><option value="Asia/Seoul">Korea · Seoul</option><option value="Asia/Yangon">Myanmar · Yangon</option><option value="UTC">UTC</option></select></label>
+        <div className="mt-3">
+          <div className="mb-1 text-xs font-extrabold text-slate-600">Daily start times</div>
+          <div className="space-y-2">{postTimes.map((time, index) => <div key={index} className="flex gap-2"><input type="time" value={time} onChange={(event) => updatePostTime(index, event.target.value)} className={inputClass} /><button type="button" onClick={() => removePostTime(index)} disabled={postTimes.length === 1} aria-label={`Remove ${time}`} className="rounded-xl border border-rose-200 bg-white px-3 text-rose-600 disabled:opacity-30"><TrashIcon className="h-5 w-5" /></button></div>)}</div>
+          <button type="button" onClick={addPostTime} className="mt-2 flex items-center gap-1 text-xs font-extrabold text-sky-700"><PlusIcon className="h-4 w-4" /> Add another time</button>
         </div>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Posts after each start</span><select value={draft.maxPostsPerRun == null ? 'unlimited' : 'custom'} onChange={(event) => setDraft((current) => ({ ...current, maxPostsPerRun: event.target.value === 'unlimited' ? null : (current.maxPostsPerRun || 10) }))} className={inputClass}><option value="unlimited">Unlimited · all planned</option><option value="custom">Custom limit</option></select></label>
+          <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Gap between posts</span><div className="flex items-center gap-2"><input type="number" min={0} max={1440} inputMode="numeric" value={draft.postIntervalMinutes} onChange={(event) => setDraft((current) => ({ ...current, postIntervalMinutes: Math.max(0, Number(event.target.value) || 0) }))} className={inputClass} /><span className="text-xs font-bold text-slate-500">min</span></div></label>
+        </div>
+        {draft.maxPostsPerRun != null && <label className="mt-2 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Maximum posts after each start</span><input type="number" min={1} max={10000} inputMode="numeric" value={draft.maxPostsPerRun} onChange={(event) => setDraft((current) => ({ ...current, maxPostsPerRun: positiveInteger(event.target.value, 10) }))} className={inputClass} /></label>}
+        <div className="mt-2 rounded-xl bg-sky-50 px-3 py-2 text-[11px] font-semibold text-sky-800">{postsThisRun} post(s) will be queued after each start, with a {draft.postIntervalMinutes}-minute gap.</div>
         <div className="mt-3 grid grid-cols-7 gap-1">{dayChoices.map(([day, label]) => <button key={day} type="button" onClick={() => setDraft((current) => ({ ...current, daysOfWeek: current.daysOfWeek.includes(day) ? current.daysOfWeek.filter((item) => item !== day) : [...current.daysOfWeek, day] }))} className={`rounded-lg py-2 text-[10px] font-black ${draft.daysOfWeek.includes(day) ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-500'}`}>{label}</button>)}</div>
         <div className="mt-3 grid grid-cols-2 gap-2">
           <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Difficulty</span><select value={draft.difficulty} onChange={(event) => setDraft((current) => ({ ...current, difficulty: event.target.value as TelegramSchedule['difficulty'] }))} className={inputClass}><option value="mixed">Mixed</option><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select></label>
@@ -343,11 +390,11 @@ export const TelegramAutomationPanel: React.FC = () => {
       <div className="rounded-2xl border border-slate-200 bg-white p-4">
         <div className="flex items-start justify-between gap-3"><div><div className="text-base font-black text-slate-950">1. Select chapters</div><div className="text-[11px] font-semibold text-slate-500">Choose one chapter, a range, or all Chapters 1–60.</div></div><div className="rounded-full bg-sky-100 px-3 py-1 text-xs font-black text-sky-700">{draft.chapterPlans.length} selected</div></div>
         <div className="mt-3 grid grid-cols-[1fr_1fr_auto] gap-2">
-          <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">From chapter</span><input type="number" min={1} max={60} value={rangeFrom} onChange={(event) => setRangeFrom(Number(event.target.value))} className={inputClass} /></label>
-          <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">To chapter</span><input type="number" min={1} max={60} value={rangeTo} onChange={(event) => setRangeTo(Number(event.target.value))} className={inputClass} /></label>
-          <button type="button" onClick={() => addRange()} className="mt-5 rounded-xl bg-slate-900 px-3 text-xs font-extrabold text-white">Add range</button>
+          <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">From chapter</span><input type="text" inputMode="numeric" pattern="[0-9]*" value={rangeFrom} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setRangeFrom(event.target.value.replace(/\D/g, '').slice(0, 2))} className={inputClass} /></label>
+          <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">To chapter</span><input type="text" inputMode="numeric" pattern="[0-9]*" value={rangeTo} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setRangeTo(event.target.value.replace(/\D/g, '').slice(0, 2))} className={inputClass} /></label>
+          <button type="button" onClick={() => addRange()} className="mt-5 rounded-xl bg-slate-900 px-3 text-xs font-extrabold text-white">Use range</button>
         </div>
-        <div className="mt-2 flex gap-2"><button type="button" onClick={addOneChapter} className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-extrabold text-slate-700"><PlusIcon className="h-4 w-4" /> Add one</button><button type="button" onClick={() => addRange(true)} className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-extrabold text-slate-700">Add all 1–60</button></div>
+        <div className="mt-2 flex gap-2"><button type="button" onClick={addOneChapter} className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-extrabold text-slate-700"><PlusIcon className="h-4 w-4" /> Add one</button><button type="button" onClick={() => addRange(true)} className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-extrabold text-slate-700">Select all 1–60</button></div>
 
         <div className="mt-4 rounded-2xl bg-slate-50 p-3">
           <div className="text-sm font-black text-slate-900">2. Chapters used each run</div>
