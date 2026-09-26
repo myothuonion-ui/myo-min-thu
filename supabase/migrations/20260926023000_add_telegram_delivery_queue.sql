@@ -4,8 +4,7 @@ alter table public.telegram_schedules
   add column if not exists max_posts_per_run integer;
 
 update public.telegram_schedules
-set post_times = array[local_time]
-where post_times is null or cardinality(post_times) = 0;
+set post_times = array[local_time];
 
 do $$
 begin
