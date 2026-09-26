@@ -2,8 +2,10 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import {
   adminRest,
   corsHeaders,
-  executeSchedule,
+  enqueueSchedule,
   json,
+  processGenerationQueue,
+  publishDuePosts,
   requireSchedulerSecret,
   scheduledRunKey,
   type ScheduleRecord,
@@ -26,14 +28,16 @@ Deno.serve(async (req: Request) => {
     const results: Array<Record<string, unknown>> = [];
     for (const item of due) {
       try {
-        const run = await executeSchedule(item.schedule, 'schedule', item.runKey);
+        const run = await enqueueSchedule(item.schedule, 'schedule', item.runKey);
         results.push({ scheduleId: item.schedule.id, run: run || null, duplicateTick: !run });
       } catch (error: any) {
         results.push({ scheduleId: item.schedule.id, error: error?.message || 'Scheduled run failed.', run: error?.run || null });
       }
     }
 
-    return json({ ok: true, checked: schedules.length, due: due.length, results });
+    const generation = await processGenerationQueue(3);
+    const delivery = await publishDuePosts(20);
+    return json({ ok: true, checked: schedules.length, due: due.length, results, generation, delivery });
   } catch (error: any) {
     console.error('telegram-scheduler error', error);
     return json({ error: error?.message || 'Telegram scheduler failed.' }, 500);
