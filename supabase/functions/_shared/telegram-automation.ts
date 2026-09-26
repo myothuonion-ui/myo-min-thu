@@ -545,7 +545,15 @@ async function questionHash(chapter: number, item: GeneratedQuestion) {
   ].join('|').toLowerCase().replace(/\s+/g, ' ').trim());
 }
 
-async function saveQuestion(schedule: ScheduleRecord, runId: string, jobId: string, chapter: number, item: GeneratedQuestion, exactHash: string) {
+async function saveQuestion(
+  schedule: ScheduleRecord,
+  runId: string,
+  jobId: string,
+  chapter: number,
+  item: GeneratedQuestion,
+  exactHash: string,
+  delivery?: { sequenceNumber: number; publishAt: string },
+) {
   const questionRows = await adminRest('questions', {
     method: 'POST',
     headers: { Prefer: 'return=representation' },
@@ -595,7 +603,15 @@ async function saveQuestion(schedule: ScheduleRecord, runId: string, jobId: stri
     }),
     adminRest('telegram_run_items', {
       method: 'POST',
-      body: JSON.stringify({ run_id: runId, question_id: question.id, chapter_number: chapter, question_type: item.type, status: 'generated' }),
+      body: JSON.stringify({
+        run_id: runId,
+        question_id: question.id,
+        chapter_number: chapter,
+        question_type: item.type,
+        status: delivery ? 'queued' : 'generated',
+        sequence_number: delivery?.sequenceNumber || null,
+        publish_at: delivery?.publishAt || null,
+      }),
     }),
   ]);
   return question.id as string;
@@ -751,22 +767,58 @@ async function updateRun(runId: string, values: Record<string, unknown>) {
   return Array.isArray(rows) ? rows[0] : null;
 }
 
+function questionCount(plan: ChapterPlan) {
+  return plan.mode === 'smart'
+    ? plan.totalCount
+    : QUESTION_TYPES.reduce((sum, type) => sum + Number(plan.counts[type] || 0), 0);
+}
+
+function trimPlan(plan: ChapterPlan, remaining: number): ChapterPlan | null {
+  if (remaining < 1) return null;
+  if (plan.mode === 'smart') return { ...plan, counts: { ...plan.counts }, allowedTypes: [...plan.allowedTypes], totalCount: Math.min(plan.totalCount, remaining) };
+  const counts = emptyCounts();
+  let left = remaining;
+  for (const type of QUESTION_TYPES) {
+    counts[type] = Math.min(Number(plan.counts[type] || 0), left);
+    left -= counts[type];
+  }
+  return QUESTION_TYPES.some((type) => counts[type] > 0)
+    ? { ...plan, counts, allowedTypes: [...plan.allowedTypes] }
+    : null;
+}
+
 function plansForRun(schedule: ScheduleRecord) {
   const plans = [...schedule.chapter_plans].sort((a, b) => a.chapter - b.chapter);
-  if (schedule.chapter_strategy === 'all' || plans.length <= 1) return plans;
-  const count = Math.min(plans.length, Math.max(1, Number(schedule.chapters_per_run || 1)));
-  if (schedule.chapter_strategy === 'random') {
-    const shuffled = [...plans];
-    for (let index = shuffled.length - 1; index > 0; index -= 1) {
-      const random = new Uint32Array(1);
-      crypto.getRandomValues(random);
-      const target = random[0] % (index + 1);
-      [shuffled[index], shuffled[target]] = [shuffled[target], shuffled[index]];
+  let selected: ChapterPlan[];
+  if (schedule.chapter_strategy === 'all' || plans.length <= 1) selected = plans;
+  else {
+    const count = Math.min(plans.length, Math.max(1, Number(schedule.chapters_per_run || 1)));
+    if (schedule.chapter_strategy === 'random') {
+      const shuffled = [...plans];
+      for (let index = shuffled.length - 1; index > 0; index -= 1) {
+        const random = new Uint32Array(1);
+        crypto.getRandomValues(random);
+        const target = random[0] % (index + 1);
+        [shuffled[index], shuffled[target]] = [shuffled[target], shuffled[index]];
+      }
+      selected = shuffled.slice(0, count);
+    } else {
+      const cursor = Math.max(0, Number(schedule.rotation_cursor || 0)) % plans.length;
+      selected = Array.from({ length: count }, (_, index) => plans[(cursor + index) % plans.length]);
     }
-    return shuffled.slice(0, count);
   }
-  const cursor = Math.max(0, Number(schedule.rotation_cursor || 0)) % plans.length;
-  return Array.from({ length: count }, (_, index) => plans[(cursor + index) % plans.length]);
+
+  const limit = schedule.max_posts_per_run == null ? Number.POSITIVE_INFINITY : Math.max(1, Number(schedule.max_posts_per_run));
+  let remaining = limit;
+  const limited: ChapterPlan[] = [];
+  for (const plan of selected) {
+    const next = trimPlan(plan, remaining);
+    if (!next) break;
+    limited.push(next);
+    remaining -= questionCount(next);
+    if (remaining <= 0) break;
+  }
+  return limited;
 }
 
 async function createRun(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string, total: number) {
@@ -778,108 +830,219 @@ async function createRun(schedule: ScheduleRecord, trigger: 'schedule' | 'manual
   return Array.isArray(rows) ? rows[0] || null : null;
 }
 
-export async function executeSchedule(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string) {
+async function getRun(runId: string) {
+  const rows = await adminRest(`telegram_schedule_runs?select=*&id=eq.${runId}&limit=1`);
+  return Array.isArray(rows) ? rows[0] || null : null;
+}
+
+export async function enqueueSchedule(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string) {
   const selectedPlans = plansForRun(schedule);
   const total = requestedCount(schedule, selectedPlans);
   const run = await createRun(schedule, trigger, runKey, total);
   if (!run) return null;
-  const config = await automationConfiguration(schedule.owner_id);
-  let jobId = '';
-  try {
-    await updateRun(run.id, { status: 'running', started_at: new Date().toISOString() });
-    const jobRows = await adminRest('generation_jobs', {
-      method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({
-        job_type: 'telegram_schedule', requested_count: total, status: 'running', started_at: new Date().toISOString(),
-        input_payload: { schedule_id: schedule.id, trigger, chapter_strategy: schedule.chapter_strategy, chapter_plans: selectedPlans },
-      }),
-    });
-    jobId = Array.isArray(jobRows) ? String(jobRows[0]?.id || '') : '';
-    if (jobId) await updateRun(run.id, { generation_job_id: jobId });
-    if (!config.ready) throw new Error('Connect your Telegram bot and save your Gemini API key before running this schedule.');
 
-    const batches = await mapLimit(selectedPlans, 3, async (plan) => ({
-      chapter: plan.chapter,
-      expected: plan.mode === 'smart' ? plan.totalCount : QUESTION_TYPES.reduce((sum, type) => sum + plan.counts[type], 0),
-      questions: await generateChapterQuestions(schedule, plan, config.geminiKey),
-    }));
+  const startedAt = new Date().toISOString();
+  const jobRows = await adminRest('generation_jobs', {
+    method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({
+      job_type: 'telegram_schedule', requested_count: total, status: 'running', started_at: startedAt,
+      input_payload: {
+        schedule_id: schedule.id,
+        trigger,
+        chapter_strategy: schedule.chapter_strategy,
+        post_times: schedule.post_times,
+        post_interval_minutes: schedule.post_interval_minutes,
+        max_posts_per_run: schedule.max_posts_per_run,
+        chapter_plans: selectedPlans,
+      },
+    }),
+  });
+  const jobId = Array.isArray(jobRows) ? String(jobRows[0]?.id || '') : '';
+  let sequenceStart = 1;
+  const tasks = selectedPlans.map((plan, position) => {
+    const expectedCount = questionCount(plan);
+    const task = {
+      run_id: run.id,
+      schedule_id: schedule.id,
+      chapter_number: plan.chapter,
+      position,
+      sequence_start: sequenceStart,
+      expected_count: expectedCount,
+      plan,
+    };
+    sequenceStart += expectedCount;
+    return task;
+  });
+  await adminRest('telegram_generation_tasks', { method: 'POST', body: JSON.stringify(tasks) });
+  const updated = await updateRun(run.id, { status: 'running', started_at: startedAt, generation_job_id: jobId || null });
+  await adminRest(`telegram_schedules?id=eq.${schedule.id}`, {
+    method: 'PATCH', body: JSON.stringify({ last_run_at: startedAt, last_run_status: 'running' }),
+  });
+  return runToClient(updated || { ...run, status: 'running', started_at: startedAt, generation_job_id: jobId || null });
+}
+
+async function refreshRunProgress(runId: string) {
+  const [run, tasks, items] = await Promise.all([
+    getRun(runId),
+    adminRest(`telegram_generation_tasks?select=status,generated_count,duplicate_count,failed_count,error&run_id=eq.${runId}`),
+    adminRest(`telegram_run_items?select=status&run_id=eq.${runId}`),
+  ]);
+  if (!run) return null;
+  const taskRows = Array.isArray(tasks) ? tasks : [];
+  const itemRows = Array.isArray(items) ? items : [];
+  const generated = taskRows.reduce((sum: number, task: any) => sum + Number(task.generated_count || 0), 0);
+  const duplicates = taskRows.reduce((sum: number, task: any) => sum + Number(task.duplicate_count || 0), 0);
+  const generationFailures = taskRows.reduce((sum: number, task: any) => sum + Number(task.failed_count || 0), 0);
+  const published = itemRows.filter((item: any) => item.status === 'published').length;
+  const deliveryFailures = itemRows.filter((item: any) => item.status === 'failed').length;
+  const generating = taskRows.some((task: any) => task.status === 'queued' || task.status === 'running');
+  const waiting = itemRows.some((item: any) => item.status === 'queued' || item.status === 'generated');
+  const failed = generationFailures + deliveryFailures;
+  let status = generating ? 'running' : waiting ? 'queued' : published > 0 && failed === 0 && duplicates === 0 && published === Number(run.requested_count || 0)
+    ? 'completed' : published > 0 ? 'partial' : 'failed';
+  const errors = taskRows.map((task: any) => cleanText(task.error, 500)).filter(Boolean);
+  const final = !generating && !waiting;
+  const completedAt = final ? new Date().toISOString() : null;
+  const updated = await updateRun(runId, {
+    status,
+    generated_count: generated,
+    published_count: published,
+    duplicate_count: duplicates,
+    failed_count: failed,
+    error: errors.length ? errors.join('\n').slice(0, 4000) : null,
+    completed_at: completedAt,
+  });
+  await adminRest(`telegram_schedules?id=eq.${run.schedule_id}`, {
+    method: 'PATCH', body: JSON.stringify({ last_run_at: completedAt || run.started_at || run.created_at, last_run_status: status }),
+  });
+  if (!generating && run.generation_job_id) {
+    await adminRest(`generation_jobs?id=eq.${run.generation_job_id}`, {
+      method: 'PATCH', body: JSON.stringify({
+        status: generated > 0 ? 'completed' : 'failed',
+        output_summary: { generated, duplicates, generationFailures },
+        error_message: errors.length ? errors.join('\n').slice(0, 4000) : null,
+        completed_at: new Date().toISOString(),
+      }),
+    }).catch(() => null);
+  }
+  return updated || { ...run, status, generated_count: generated, published_count: published, duplicate_count: duplicates, failed_count: failed, completed_at: completedAt };
+}
+
+export async function processGenerationQueue(maxTasks = 3, onlyRunId?: string) {
+  const runFilter = onlyRunId ? `&run_id=eq.${onlyRunId}` : '';
+  const rows = await adminRest(`telegram_generation_tasks?select=*&status=eq.queued${runFilter}&order=created_at.asc,position.asc&limit=${Math.max(1, maxTasks)}`);
+  const tasks = Array.isArray(rows) ? rows : [];
+  const touched = new Set<string>();
+  for (const task of tasks) {
+    touched.add(task.run_id);
+    const startedAt = new Date().toISOString();
+    await adminRest(`telegram_generation_tasks?id=eq.${task.id}&status=eq.queued`, {
+      method: 'PATCH', body: JSON.stringify({ status: 'running', attempts: Number(task.attempts || 0) + 1, started_at: startedAt }),
+    });
     let generated = 0;
-    let published = 0;
     let duplicates = 0;
     let failed = 0;
     const errors: string[] = [];
-    let itemIndex = 0;
-
-    for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
-      const batch = batches[batchIndex];
-      if (batch.status === 'rejected') {
-        const reason = cleanText((batch.reason as any)?.message || batch.reason, 500);
-        errors.push(reason);
-        const plan = selectedPlans[batchIndex];
-        failed += plan.mode === 'smart' ? plan.totalCount : QUESTION_TYPES.reduce((sum, type) => sum + plan.counts[type], 0);
-        continue;
-      }
-      generated += batch.value.questions.length;
-      failed += Math.max(0, batch.value.expected - batch.value.questions.length);
-      for (const item of batch.value.questions) {
-        itemIndex += 1;
-        let questionId = '';
+    try {
+      const [scheduleRows, run] = await Promise.all([
+        adminRest(`telegram_schedules?select=*&id=eq.${task.schedule_id}&limit=1`),
+        getRun(task.run_id),
+      ]);
+      const schedule = Array.isArray(scheduleRows) ? scheduleRows[0] as ScheduleRecord : null;
+      if (!schedule || !run) throw new Error('Queued schedule or run no longer exists.');
+      const config = await automationConfiguration(schedule.owner_id);
+      if (!config.ready) throw new Error('Connect your Telegram bot and save your Gemini API key before running this schedule.');
+      const plan = task.plan as ChapterPlan;
+      const questions = await generateChapterQuestions(schedule, plan, config.geminiKey);
+      generated = questions.length;
+      failed += Math.max(0, Number(task.expected_count || 0) - questions.length);
+      for (let index = 0; index < questions.length; index += 1) {
+        const item = questions[index];
+        const sequenceNumber = Number(task.sequence_start || 1) + index;
         try {
-          const exactHash = await questionHash(batch.value.chapter, item);
+          const exactHash = await questionHash(task.chapter_number, item);
           const existing = await adminRest(`questions?select=id&exact_hash=eq.${exactHash}&limit=1`);
           if (Array.isArray(existing) && existing[0]?.id) {
             duplicates += 1;
             await adminRest('telegram_run_items', {
               method: 'POST',
-              body: JSON.stringify({ run_id: run.id, question_id: existing[0].id, chapter_number: batch.value.chapter, question_type: item.type, status: 'duplicate' }),
+              body: JSON.stringify({
+                run_id: task.run_id,
+                question_id: existing[0].id,
+                chapter_number: task.chapter_number,
+                question_type: item.type,
+                status: 'duplicate',
+                sequence_number: sequenceNumber,
+              }),
             }).catch(() => null);
             continue;
           }
-          questionId = await saveQuestion(schedule, run.id, jobId, batch.value.chapter, item, exactHash);
-          const messageId = await publishQuestion(batch.value.chapter, item, itemIndex, schedule.caption_style, config);
-          published += 1;
-          const publishedAt = new Date().toISOString();
-          await Promise.all([
-            adminRest(`telegram_run_items?run_id=eq.${run.id}&question_id=eq.${questionId}`, { method: 'PATCH', body: JSON.stringify({ status: 'published', telegram_message_id: messageId }) }),
-            adminRest(`publish_targets?question_id=eq.${questionId}&target=eq.telegram`, { method: 'PATCH', body: JSON.stringify({ status: 'published', external_id: messageId, published_at: publishedAt }) }),
-            adminRest(`questions?id=eq.${questionId}`, { method: 'PATCH', body: JSON.stringify({ status: 'published', published_at: publishedAt }) }),
-          ]);
+          const publishAt = new Date(new Date(run.created_at).getTime() + (sequenceNumber - 1) * Number(schedule.post_interval_minutes || 0) * 60_000).toISOString();
+          await saveQuestion(schedule, task.run_id, String(run.generation_job_id || ''), task.chapter_number, item, exactHash, { sequenceNumber, publishAt });
         } catch (error: any) {
           failed += 1;
-          const reason = cleanText(error?.message || error, 500);
-          errors.push(`Chapter ${batch.value.chapter}: ${reason}`);
-          if (questionId) {
-            await Promise.all([
-              adminRest(`telegram_run_items?run_id=eq.${run.id}&question_id=eq.${questionId}`, { method: 'PATCH', body: JSON.stringify({ status: 'failed', error: reason }) }).catch(() => null),
-              adminRest(`publish_targets?question_id=eq.${questionId}&target=eq.telegram`, { method: 'PATCH', body: JSON.stringify({ status: 'failed', metadata: { schedule_id: schedule.id, run_id: run.id, error: reason } }) }).catch(() => null),
-            ]);
-          }
+          errors.push(cleanText(error?.message || error, 500));
         }
       }
+      await adminRest(`telegram_generation_tasks?id=eq.${task.id}`, {
+        method: 'PATCH', body: JSON.stringify({
+          status: 'completed', generated_count: generated, duplicate_count: duplicates, failed_count: failed,
+          error: errors.length ? errors.join('\n').slice(0, 2000) : null, completed_at: new Date().toISOString(),
+        }),
+      });
+    } catch (error: any) {
+      const reason = cleanText(error?.message || error, 2000);
+      await adminRest(`telegram_generation_tasks?id=eq.${task.id}`, {
+        method: 'PATCH', body: JSON.stringify({ status: 'failed', failed_count: Number(task.expected_count || 0), error: reason, completed_at: new Date().toISOString() }),
+      });
     }
-
-    const status = published > 0 && failed === 0 && duplicates === 0 && published === total ? 'completed' : published > 0 ? 'partial' : 'failed';
-    const completedAt = new Date().toISOString();
-    const result = { chapters: selectedPlans.map((plan) => plan.chapter), errors: errors.slice(0, 20) };
-    const updated = await updateRun(run.id, {
-      status, generated_count: generated, published_count: published, duplicate_count: duplicates,
-      failed_count: failed, result, error: errors.length ? errors.join('\n').slice(0, 4000) : null, completed_at: completedAt,
-    });
-    const nextCursor = schedule.chapter_strategy === 'sequential' && schedule.chapter_plans.length
-      ? (Number(schedule.rotation_cursor || 0) + selectedPlans.length) % schedule.chapter_plans.length
-      : Number(schedule.rotation_cursor || 0);
-    await Promise.all([
-      adminRest(`telegram_schedules?id=eq.${schedule.id}`, { method: 'PATCH', body: JSON.stringify({ last_run_at: completedAt, last_run_status: status, rotation_cursor: nextCursor }) }),
-      jobId ? adminRest(`generation_jobs?id=eq.${jobId}`, { method: 'PATCH', body: JSON.stringify({ status: status === 'failed' ? 'failed' : 'completed', output_summary: { generated, published, duplicates, failed }, error_message: errors.length ? errors.join('\n').slice(0, 4000) : null, completed_at: completedAt }) }) : Promise.resolve(null),
-    ]);
-    return runToClient(updated || { ...run, status, generated_count: generated, published_count: published, duplicate_count: duplicates, failed_count: failed, error: errors.join('\n'), completed_at: completedAt });
-  } catch (error: any) {
-    const reason = cleanText(error?.message || error, 2000);
-    const completedAt = new Date().toISOString();
-    const updated = await updateRun(run.id, { status: 'failed', failed_count: total, error: reason, completed_at: completedAt });
-    await Promise.all([
-      adminRest(`telegram_schedules?id=eq.${schedule.id}`, { method: 'PATCH', body: JSON.stringify({ last_run_at: completedAt, last_run_status: 'failed' }) }).catch(() => null),
-      jobId ? adminRest(`generation_jobs?id=eq.${jobId}`, { method: 'PATCH', body: JSON.stringify({ status: 'failed', error_message: reason, completed_at: completedAt }) }).catch(() => null) : Promise.resolve(null),
-    ]);
-    throw Object.assign(new Error(reason), { run: runToClient(updated || { ...run, status: 'failed', failed_count: total, error: reason, completed_at: completedAt }) });
   }
+  for (const runId of touched) await refreshRunProgress(runId);
+  return { processed: tasks.length, runIds: [...touched] };
+}
+
+export async function publishDuePosts(maxItems = 20, onlyRunId?: string) {
+  const runFilter = onlyRunId ? `&run_id=eq.${onlyRunId}` : '';
+  const now = encodeURIComponent(new Date().toISOString());
+  const rows = await adminRest(`telegram_run_items?select=*&status=eq.queued&publish_at=lte.${now}${runFilter}&order=publish_at.asc,id.asc&limit=${Math.max(1, maxItems)}`);
+  const items = Array.isArray(rows) ? rows : [];
+  const touched = new Set<string>();
+  for (const queued of items) {
+    touched.add(queued.run_id);
+    let messageId = '';
+    try {
+      const run = await getRun(queued.run_id);
+      if (!run) throw new Error('Queued run no longer exists.');
+      const [scheduleRows, questionRows] = await Promise.all([
+        adminRest(`telegram_schedules?select=*&id=eq.${run.schedule_id}&limit=1`),
+        adminRest(`questions?select=id,content_payload&id=eq.${queued.question_id}&limit=1`),
+      ]);
+      const schedule = Array.isArray(scheduleRows) ? scheduleRows[0] as ScheduleRecord : null;
+      const question = Array.isArray(questionRows) ? questionRows[0] : null;
+      if (!schedule || !question?.content_payload) throw new Error('Queued question or schedule no longer exists.');
+      const config = await automationConfiguration(schedule.owner_id);
+      if (!config.ready) throw new Error('Telegram or Gemini connection is unavailable.');
+      messageId = await publishQuestion(queued.chapter_number, question.content_payload as GeneratedQuestion, Number(queued.sequence_number || 1), schedule.caption_style, config);
+      const publishedAt = new Date().toISOString();
+      await Promise.all([
+        adminRest(`telegram_run_items?id=eq.${queued.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'published', telegram_message_id: messageId }) }),
+        adminRest(`publish_targets?question_id=eq.${queued.question_id}&target=eq.telegram`, { method: 'PATCH', body: JSON.stringify({ status: 'published', external_id: messageId, published_at: publishedAt }) }),
+        adminRest(`questions?id=eq.${queued.question_id}`, { method: 'PATCH', body: JSON.stringify({ status: 'published', published_at: publishedAt }) }),
+      ]);
+    } catch (error: any) {
+      await adminRest(`telegram_run_items?id=eq.${queued.id}`, {
+        method: 'PATCH', body: JSON.stringify({ status: 'failed', error: cleanText(error?.message || error, 1000) }),
+      }).catch(() => null);
+    }
+  }
+  for (const runId of touched) await refreshRunProgress(runId);
+  return { processed: items.length, runIds: [...touched] };
+}
+
+export async function executeSchedule(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string) {
+  const queued = await enqueueSchedule(schedule, trigger, runKey);
+  if (!queued) return null;
+  await processGenerationQueue(1, queued.id);
+  await publishDuePosts(5, queued.id);
+  const updated = await getRun(queued.id);
+  return updated ? runToClient(updated) : queued;
 }
