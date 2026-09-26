@@ -17,6 +17,8 @@ export interface TelegramChapterPlan {
   allowedTypes: TelegramQuestionType[];
 }
 
+export type TelegramChapterStrategy = 'all' | 'sequential' | 'random';
+
 export interface TelegramSchedule {
   id?: string;
   name: string;
@@ -26,11 +28,23 @@ export interface TelegramSchedule {
   daysOfWeek: number[];
   difficulty: 'easy' | 'medium' | 'hard' | 'mixed';
   captionStyle: 'mixed' | 'friendly' | 'exam' | 'challenge';
+  chapterStrategy: TelegramChapterStrategy;
+  chaptersPerRun: number;
   chapterPlans: TelegramChapterPlan[];
   lastRunAt?: string | null;
   lastRunStatus?: string | null;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface TelegramConnection {
+  connected: boolean;
+  name: string;
+  botUsername: string | null;
+  destination: string | null;
+  channelTitle: string | null;
+  geminiReady: boolean;
+  updatedAt?: string | null;
 }
 
 export interface TelegramScheduleRun {
@@ -54,8 +68,16 @@ export interface TelegramAutomationDashboard {
     ready: boolean;
   };
   destination: string | null;
+  connection: TelegramConnection | null;
   schedules: TelegramSchedule[];
   recentRuns: TelegramScheduleRun[];
+}
+
+export interface SaveTelegramConnectionInput {
+  name: string;
+  botToken: string;
+  chatId: string;
+  geminiApiKey: string;
 }
 
 const AUTOMATION_FUNCTION_URL = CONTENT_BANK_FUNCTION_URL.replace(/\/save-draft$/, '/telegram-automation');
@@ -70,6 +92,16 @@ export function createDefaultChapterPlan(chapter = 1): TelegramChapterPlan {
   };
 }
 
+export function cloneChapterPlan(plan: TelegramChapterPlan, chapter: number): TelegramChapterPlan {
+  return {
+    chapter,
+    mode: plan.mode,
+    counts: { ...plan.counts },
+    totalCount: plan.totalCount,
+    allowedTypes: [...plan.allowedTypes],
+  };
+}
+
 export function createDefaultTelegramSchedule(): TelegramSchedule {
   return {
     name: 'Daily EPS-TOPIK Practice',
@@ -79,13 +111,15 @@ export function createDefaultTelegramSchedule(): TelegramSchedule {
     daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
     difficulty: 'mixed',
     captionStyle: 'mixed',
+    chapterStrategy: 'sequential',
+    chaptersPerRun: 2,
     chapterPlans: [createDefaultChapterPlan(1)],
   };
 }
 
 async function callAutomation<T>(method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<T> {
   const token = await getContentAdminAccessToken();
-  if (!token) throw new Error('Connect an authorized admin account first.');
+  if (!token) throw new Error('Sign in to your account first. Every user keeps a separate Telegram connection.');
 
   const response = await fetch(AUTOMATION_FUNCTION_URL, {
     method,
@@ -103,6 +137,18 @@ async function callAutomation<T>(method: 'GET' | 'POST', body?: Record<string, u
 
 export async function getTelegramAutomationDashboard(): Promise<TelegramAutomationDashboard> {
   return callAutomation<TelegramAutomationDashboard>('GET');
+}
+
+export async function saveTelegramConnection(input: SaveTelegramConnectionInput): Promise<TelegramAutomationDashboard> {
+  const data = await callAutomation<{ dashboard: TelegramAutomationDashboard }>('POST', {
+    action: 'save_connection',
+    connection: input,
+  });
+  return data.dashboard;
+}
+
+export async function disconnectTelegramConnection(): Promise<void> {
+  await callAutomation('POST', { action: 'disconnect_connection' });
 }
 
 export async function saveTelegramSchedule(schedule: TelegramSchedule): Promise<TelegramSchedule> {

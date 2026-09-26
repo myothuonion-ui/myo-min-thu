@@ -236,33 +236,45 @@ test('Admin sessions remain refreshable and service-role secrets stay server-sid
   assert.match(saveDraft, /requireContentAdmin/);
 });
 
-test('Telegram automation is chapter-aware, server-scheduled, and keeps bot secrets out of the APK', () => {
+test('Telegram automation is multi-user, Vault-backed, chapter-aware, and server-scheduled', () => {
   const panel = read('components/TelegramAutomationPanel.tsx');
   const service = read('services/telegramAutomationService.ts');
   const settings = read('components/AppSettingsPanel.tsx');
   const api = read('supabase/functions/telegram-automation/index.ts');
   const scheduler = read('supabase/functions/telegram-scheduler/index.ts');
   const worker = read('supabase/functions/_shared/telegram-automation.ts');
-  const migration = read('supabase/migrations/20260923123000_add_telegram_automation.sql');
+  const baseMigration = read('supabase/migrations/20260923123000_add_telegram_automation.sql');
+  const publicMigration = read('supabase/migrations/20260926003500_public_telegram_connections.sql');
 
   assert.match(settings, /TelegramAutomationPanel/);
+  assert.match(panel, /Bot Token/);
+  assert.match(panel, /Channel username or ID/);
+  assert.match(panel, /Ready from API Keys settings/);
+  assert.match(panel, /Sequential rotation/);
+  assert.match(panel, /Random chapters/);
+  assert.match(panel, /Apply template to all selected chapters/);
+  assert.match(panel, /no 60-question global cap/i);
   assert.match(panel, /Fixed counts/);
   assert.match(panel, /Smart full chapter/);
-  assert.match(panel, /Add range/);
-  assert.match(panel, /Add all 1–60/);
   for (const type of ['vocab', 'grammar', 'blank', 'reading', 'listening']) assert.match(service, new RegExp(`'${type}'`));
 
-  assert.doesNotMatch(panel, /TELEGRAM_BOT_TOKEN\s*[:=]/);
   assert.doesNotMatch(service, /bot\d+:[A-Za-z0-9_-]+/);
-  assert.match(worker, /Deno\.env\.get\('TELEGRAM_BOT_TOKEN'\)/);
-  assert.match(worker, /Deno\.env\.get\('GEMINI_API_KEY'\)/);
+  assert.doesNotMatch(worker, /Deno\.env\.get\('TELEGRAM_BOT_TOKEN'\)/);
+  assert.doesNotMatch(worker, /Deno\.env\.get\('GEMINI_API_KEY'\)/);
+  assert.doesNotMatch(worker, /at most 60 questions per run/);
+  assert.match(worker, /telegram_store_user_connection/);
+  assert.match(worker, /telegram_get_user_connection_secret/);
+  assert.match(worker, /plansForRun/);
   assert.match(worker, /exact_hash/);
   assert.match(worker, /correct_option_ids/);
-  assert.match(worker, /sendDocument/);
-  assert.match(api, /requireAdmin\(req\)/);
+  assert.match(api, /requireUser\(req\)/);
+  assert.match(api, /owner_id=eq/);
   assert.match(scheduler, /requireSchedulerSecret\(req\)/);
-  assert.match(migration, /create extension if not exists pg_cron/);
-  assert.match(migration, /\* \* \* \* \*/);
-  assert.match(migration, /enable row level security/);
-  assert.match(migration, /revoke all on public\.automation_private_config from anon, authenticated/);
+  assert.match(baseMigration, /create extension if not exists pg_cron/);
+  assert.match(baseMigration, /\* \* \* \* \*/);
+  assert.match(publicMigration, /telegram_user_connections/);
+  assert.match(publicMigration, /vault\.create_secret/);
+  assert.match(publicMigration, /vault\.decrypted_secrets/);
+  assert.match(publicMigration, /revoke all on function public\.telegram_get_user_connection_secret/);
 });
+

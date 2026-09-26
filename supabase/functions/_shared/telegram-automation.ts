@@ -73,13 +73,13 @@ export async function adminRest(path: string, init: RequestInit = {}) {
   try { return JSON.parse(raw); } catch { return raw; }
 }
 
-export async function requireAdmin(req: Request): Promise<{ email: string } | Response> {
+export async function requireUser(req: Request): Promise<{ id: string; email: string } | Response> {
   const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-  const email = cleanText(decodeJwtPayload(token)?.email, 320).toLowerCase();
-  if (!email) return json({ error: 'Admin login required.' }, 401);
-  const rows = await adminRest(`content_admins?select=email&email=eq.${encodeURIComponent(email)}&is_active=eq.true&limit=1`);
-  if (!Array.isArray(rows) || !rows.length) return json({ error: 'This account is not authorized for Telegram automation.' }, 403);
-  return { email };
+  const payload = decodeJwtPayload(token);
+  const id = cleanText(payload?.sub, 64).toLowerCase();
+  const email = cleanText(payload?.email, 320).toLowerCase();
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return json({ error: 'Sign in to your account first.' }, 401);
+  return { id, email: email || id };
 }
 
 export async function requireSchedulerSecret(req: Request): Promise<Response | null> {
@@ -102,6 +102,7 @@ export interface ChapterPlan {
 
 export interface ScheduleRecord {
   id: string;
+  owner_id: string;
   owner_email: string;
   name: string;
   enabled: boolean;
@@ -110,6 +111,9 @@ export interface ScheduleRecord {
   days_of_week: number[];
   difficulty: 'easy' | 'medium' | 'hard' | 'mixed';
   caption_style: 'mixed' | 'friendly' | 'exam' | 'challenge';
+  chapter_strategy: 'all' | 'sequential' | 'random';
+  chapters_per_run: number;
+  rotation_cursor: number;
   chapter_plans: ChapterPlan[];
   last_run_at?: string | null;
   last_run_status?: string | null;
@@ -121,7 +125,7 @@ function emptyCounts(): CountMap {
   return { vocab: 0, grammar: 0, blank: 0, reading: 0, listening: 0 };
 }
 
-export function normalizeScheduleInput(input: any, ownerEmail: string): Omit<ScheduleRecord, 'id'> & { id?: string } {
+export function normalizeScheduleInput(input: any, owner: { id: string; email: string }): Omit<ScheduleRecord, 'id'> & { id?: string } {
   const name = cleanText(input?.name, 80);
   if (!name) throw new Error('Schedule name is required.');
   const timezone = ['Asia/Seoul', 'Asia/Yangon', 'UTC'].includes(input?.timezone) ? input.timezone : 'Asia/Seoul';
@@ -135,29 +139,27 @@ export function normalizeScheduleInput(input: any, ownerEmail: string): Omit<Sch
   const rawPlans = Array.isArray(input?.chapterPlans) ? input.chapterPlans : [];
   if (!rawPlans.length || rawPlans.length > 60) throw new Error('Choose between 1 and 60 chapter plans.');
   const seen = new Set<number>();
-  let requestedTotal = 0;
   const chapterPlans: ChapterPlan[] = rawPlans.map((raw: any) => {
     const chapter = clampInt(raw?.chapter, 1, 60);
     if (seen.has(chapter)) throw new Error(`Chapter ${chapter} is selected more than once.`);
     seen.add(chapter);
     const mode = raw?.mode === 'smart' ? 'smart' : 'fixed';
     const counts = emptyCounts();
-    for (const type of QUESTION_TYPES) counts[type] = clampInt(raw?.counts?.[type], 0, 20);
+    for (const type of QUESTION_TYPES) counts[type] = clampInt(raw?.counts?.[type], 0, 100);
     const allowedTypes = [...new Set((Array.isArray(raw?.allowedTypes) ? raw.allowedTypes : QUESTION_TYPES)
       .filter((type: unknown): type is QuestionType => QUESTION_TYPES.includes(type as QuestionType)))];
-    const totalCount = clampInt(raw?.totalCount, 1, 20);
+    const totalCount = clampInt(raw?.totalCount, 1, 100);
     const count = mode === 'smart' ? totalCount : QUESTION_TYPES.reduce((sum, type) => sum + counts[type], 0);
     if (mode === 'smart' && !allowedTypes.length) throw new Error(`Chapter ${chapter} needs at least one Smart question type.`);
     if (count < 1) throw new Error(`Chapter ${chapter} needs at least one question.`);
-    requestedTotal += count;
     return { chapter, mode, counts, totalCount, allowedTypes };
   });
-  if (requestedTotal > 60) throw new Error('A schedule can publish at most 60 questions per run.');
 
   const id = /^[0-9a-f-]{36}$/i.test(String(input?.id || '')) ? String(input.id) : undefined;
   return {
     ...(id ? { id } : {}),
-    owner_email: ownerEmail,
+    owner_id: owner.id,
+    owner_email: owner.email,
     name,
     enabled: input?.enabled !== false,
     timezone,
@@ -165,6 +167,9 @@ export function normalizeScheduleInput(input: any, ownerEmail: string): Omit<Sch
     days_of_week: days,
     difficulty: ['easy', 'medium', 'hard', 'mixed'].includes(input?.difficulty) ? input.difficulty : 'mixed',
     caption_style: ['mixed', 'friendly', 'exam', 'challenge'].includes(input?.captionStyle) ? input.captionStyle : 'mixed',
+    chapter_strategy: ['all', 'sequential', 'random'].includes(input?.chapterStrategy) ? input.chapterStrategy : 'sequential',
+    chapters_per_run: clampInt(input?.chaptersPerRun, 1, 60),
+    rotation_cursor: clampInt(input?.rotationCursor, 0, 59),
     chapter_plans: chapterPlans,
   };
 }
@@ -179,6 +184,8 @@ export function scheduleToClient(row: ScheduleRecord) {
     daysOfWeek: row.days_of_week || [],
     difficulty: row.difficulty,
     captionStyle: row.caption_style,
+    chapterStrategy: row.chapter_strategy || 'sequential',
+    chaptersPerRun: Number(row.chapters_per_run || 1),
     chapterPlans: row.chapter_plans || [],
     lastRunAt: row.last_run_at || null,
     lastRunStatus: row.last_run_status || null,
@@ -204,8 +211,8 @@ export function runToClient(row: any) {
   };
 }
 
-export function requestedCount(schedule: ScheduleRecord) {
-  return schedule.chapter_plans.reduce((total, plan) => total + (plan.mode === 'smart'
+export function requestedCount(schedule: ScheduleRecord, plans: ChapterPlan[] = schedule.chapter_plans) {
+  return plans.reduce((total, plan) => total + (plan.mode === 'smart'
     ? plan.totalCount
     : QUESTION_TYPES.reduce((sum, type) => sum + Number(plan.counts[type] || 0), 0)), 0);
 }
@@ -239,10 +246,49 @@ export function scheduledRunKey(schedule: ScheduleRecord, now = new Date()) {
   return `${local.date}T${local.time}@${schedule.timezone}`;
 }
 
-export function automationConfiguration() {
-  const telegramToken = Deno.env.get('TELEGRAM_BOT_TOKEN') || '';
-  const telegramChatId = Deno.env.get('TELEGRAM_CHAT_ID') || '';
-  const geminiKey = Deno.env.get('GEMINI_API_KEY') || '';
+export interface ConnectionRecord {
+  owner_id: string;
+  name: string;
+  bot_username?: string | null;
+  destination_label?: string | null;
+  channel_title?: string | null;
+  gemini_ready: boolean;
+  updated_at?: string | null;
+}
+
+export interface AutomationConfiguration {
+  telegramToken: string;
+  telegramChatId: string;
+  geminiKey: string;
+  telegram: boolean;
+  gemini: boolean;
+  ready: boolean;
+}
+
+export async function getUserConnection(ownerId: string): Promise<ConnectionRecord | null> {
+  const rows = await adminRest(`telegram_user_connections?select=owner_id,name,bot_username,destination_label,channel_title,gemini_ready,updated_at&owner_id=eq.${ownerId}&limit=1`);
+  return Array.isArray(rows) ? rows[0] || null : null;
+}
+
+async function getUserConnectionSecret(ownerId: string): Promise<Record<string, string> | null> {
+  const payload = await adminRest('rpc/telegram_get_user_connection_secret', {
+    method: 'POST',
+    body: JSON.stringify({ p_owner_id: ownerId }),
+  });
+  if (!payload || typeof payload !== 'string') return null;
+  try {
+    const parsed = JSON.parse(payload);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function automationConfiguration(ownerId: string): Promise<AutomationConfiguration> {
+  const secret = await getUserConnectionSecret(ownerId);
+  const telegramToken = cleanText(secret?.telegramToken, 256);
+  const telegramChatId = cleanText(secret?.telegramChatId, 128);
+  const geminiKey = cleanText(secret?.geminiKey, 256);
   return {
     telegramToken,
     telegramChatId,
@@ -251,6 +297,63 @@ export function automationConfiguration() {
     gemini: Boolean(geminiKey),
     ready: Boolean(telegramToken && telegramChatId && geminiKey),
   };
+}
+
+async function validateGeminiKey(apiKey: string) {
+  const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', {
+    headers: { 'x-goog-api-key': apiKey },
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(cleanText(payload?.error?.message || `Gemini API key check failed (${response.status}).`, 500));
+  }
+}
+
+export async function saveUserAutomationConnection(ownerId: string, input: any) {
+  const existing = await automationConfiguration(ownerId);
+  const telegramToken = cleanText(input?.botToken, 256) || existing.telegramToken;
+  const telegramChatId = cleanText(input?.chatId, 128) || existing.telegramChatId;
+  const geminiKey = cleanText(input?.geminiApiKey, 256) || existing.geminiKey;
+  const name = cleanText(input?.name || 'My EPS Channel', 60) || 'My EPS Channel';
+
+  if (!/^\d{5,15}:[A-Za-z0-9_-]{20,}$/.test(telegramToken)) throw new Error('Enter a valid Telegram Bot Token from BotFather.');
+  if (!/^@[A-Za-z][A-Za-z0-9_]{4,31}$/.test(telegramChatId) && !/^-?\d{5,30}$/.test(telegramChatId)) {
+    throw new Error('Enter a channel @username or numeric channel ID such as -100….');
+  }
+  if (geminiKey.length < 20) throw new Error('Save a valid Gemini API key in API Keys settings first.');
+
+  const bot = await telegramApi('getMe', telegramToken, {});
+  const chat = await telegramApi('getChat', telegramToken, { chat_id: telegramChatId });
+  if (String(chat?.type || '') !== 'channel') throw new Error('Choose a Telegram Channel, not a personal chat or group.');
+  const membership = await telegramApi('getChatMember', telegramToken, { chat_id: telegramChatId, user_id: bot.id });
+  if (!['administrator', 'creator'].includes(String(membership?.status || '')) || membership?.can_post_messages === false) {
+    throw new Error('Add this bot as a Channel administrator with permission to post messages, then connect again.');
+  }
+  await validateGeminiKey(geminiKey);
+  await telegramApi('sendMessage', telegramToken, {
+    chat_id: telegramChatId,
+    text: '✅ MT EPS TOPIK Telegram automation is connected.',
+  });
+
+  await adminRest('rpc/telegram_store_user_connection', {
+    method: 'POST',
+    body: JSON.stringify({
+      p_owner_id: ownerId,
+      p_secret_payload: JSON.stringify({ version: 1, telegramToken, telegramChatId, geminiKey }),
+      p_name: name,
+      p_bot_username: bot?.username ? `@${cleanText(bot.username, 64)}` : null,
+      p_destination_label: safeDestination(telegramChatId),
+      p_channel_title: cleanText(chat?.title || chat?.username || '', 160) || null,
+    }),
+  });
+  return getUserConnection(ownerId);
+}
+
+export async function deleteUserAutomationConnection(ownerId: string) {
+  await adminRest('rpc/telegram_delete_user_connection', {
+    method: 'POST',
+    body: JSON.stringify({ p_owner_id: ownerId }),
+  });
 }
 
 export function safeDestination(chatId: string) {
@@ -524,14 +627,14 @@ async function telegramApi(method: string, token: string, payload: Record<string
   return data.result;
 }
 
-export async function sendTelegramTestMessage() {
-  const config = automationConfiguration();
-  if (!config.telegram) throw new Error('TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are not configured in Supabase.');
+export async function sendTelegramTestMessage(ownerId: string) {
+  const config = await automationConfiguration(ownerId);
+  if (!config.telegram) throw new Error('Connect your Telegram bot and channel first.');
   await telegramApi('sendMessage', config.telegramToken, {
     chat_id: config.telegramChatId,
-    text: '✅ MT EPS TOPIK Telegram automation is connected.',
+    text: '✅ MT EPS TOPIK test message. Your personal automation connection is working.',
   });
-  return 'Test message sent to Telegram.';
+  return 'Test message sent to your Telegram channel.';
 }
 
 function pcmToWav(pcm: Uint8Array, sampleRate = 24_000) {
@@ -568,7 +671,7 @@ async function generateListeningWav(transcript: string, apiKey: string) {
   return pcmToWav(pcm);
 }
 
-async function publishQuestion(chapter: number, item: GeneratedQuestion, index: number, style: string, config: ReturnType<typeof automationConfiguration>) {
+async function publishQuestion(chapter: number, item: GeneratedQuestion, index: number, style: string, config: AutomationConfiguration) {
   const caption = captionFor(item.type, chapter, index, style);
   if (item.type === 'listening' && item.transcript_kr) {
     try {
@@ -625,8 +728,25 @@ async function updateRun(runId: string, values: Record<string, unknown>) {
   return Array.isArray(rows) ? rows[0] : null;
 }
 
-async function createRun(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string) {
-  const total = requestedCount(schedule);
+function plansForRun(schedule: ScheduleRecord) {
+  const plans = [...schedule.chapter_plans].sort((a, b) => a.chapter - b.chapter);
+  if (schedule.chapter_strategy === 'all' || plans.length <= 1) return plans;
+  const count = Math.min(plans.length, Math.max(1, Number(schedule.chapters_per_run || 1)));
+  if (schedule.chapter_strategy === 'random') {
+    const shuffled = [...plans];
+    for (let index = shuffled.length - 1; index > 0; index -= 1) {
+      const random = new Uint32Array(1);
+      crypto.getRandomValues(random);
+      const target = random[0] % (index + 1);
+      [shuffled[index], shuffled[target]] = [shuffled[target], shuffled[index]];
+    }
+    return shuffled.slice(0, count);
+  }
+  const cursor = Math.max(0, Number(schedule.rotation_cursor || 0)) % plans.length;
+  return Array.from({ length: count }, (_, index) => plans[(cursor + index) % plans.length]);
+}
+
+async function createRun(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string, total: number) {
   const rows = await adminRest('telegram_schedule_runs?on_conflict=schedule_id,run_key', {
     method: 'POST',
     headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
@@ -636,24 +756,25 @@ async function createRun(schedule: ScheduleRecord, trigger: 'schedule' | 'manual
 }
 
 export async function executeSchedule(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string) {
-  const run = await createRun(schedule, trigger, runKey);
+  const selectedPlans = plansForRun(schedule);
+  const total = requestedCount(schedule, selectedPlans);
+  const run = await createRun(schedule, trigger, runKey, total);
   if (!run) return null;
-  const config = automationConfiguration();
-  const total = requestedCount(schedule);
+  const config = await automationConfiguration(schedule.owner_id);
   let jobId = '';
   try {
     await updateRun(run.id, { status: 'running', started_at: new Date().toISOString() });
     const jobRows = await adminRest('generation_jobs', {
       method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify({
         job_type: 'telegram_schedule', requested_count: total, status: 'running', started_at: new Date().toISOString(),
-        input_payload: { schedule_id: schedule.id, trigger, chapter_plans: schedule.chapter_plans },
+        input_payload: { schedule_id: schedule.id, trigger, chapter_strategy: schedule.chapter_strategy, chapter_plans: selectedPlans },
       }),
     });
     jobId = Array.isArray(jobRows) ? String(jobRows[0]?.id || '') : '';
     if (jobId) await updateRun(run.id, { generation_job_id: jobId });
-    if (!config.ready) throw new Error('Supabase needs TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, and GEMINI_API_KEY before a run can publish.');
+    if (!config.ready) throw new Error('Connect your Telegram bot and save your Gemini API key before running this schedule.');
 
-    const batches = await mapLimit(schedule.chapter_plans, 3, async (plan) => ({
+    const batches = await mapLimit(selectedPlans, 3, async (plan) => ({
       chapter: plan.chapter,
       expected: plan.mode === 'smart' ? plan.totalCount : QUESTION_TYPES.reduce((sum, type) => sum + plan.counts[type], 0),
       questions: await generateChapterQuestions(schedule, plan, config.geminiKey),
@@ -670,7 +791,7 @@ export async function executeSchedule(schedule: ScheduleRecord, trigger: 'schedu
       if (batch.status === 'rejected') {
         const reason = cleanText((batch.reason as any)?.message || batch.reason, 500);
         errors.push(reason);
-        const plan = schedule.chapter_plans[batchIndex];
+        const plan = selectedPlans[batchIndex];
         failed += plan.mode === 'smart' ? plan.totalCount : QUESTION_TYPES.reduce((sum, type) => sum + plan.counts[type], 0);
         continue;
       }
@@ -715,13 +836,16 @@ export async function executeSchedule(schedule: ScheduleRecord, trigger: 'schedu
 
     const status = published > 0 && failed === 0 && duplicates === 0 && published === total ? 'completed' : published > 0 ? 'partial' : 'failed';
     const completedAt = new Date().toISOString();
-    const result = { chapters: schedule.chapter_plans.length, errors: errors.slice(0, 20) };
+    const result = { chapters: selectedPlans.map((plan) => plan.chapter), errors: errors.slice(0, 20) };
     const updated = await updateRun(run.id, {
       status, generated_count: generated, published_count: published, duplicate_count: duplicates,
       failed_count: failed, result, error: errors.length ? errors.join('\n').slice(0, 4000) : null, completed_at: completedAt,
     });
+    const nextCursor = schedule.chapter_strategy === 'sequential' && schedule.chapter_plans.length
+      ? (Number(schedule.rotation_cursor || 0) + selectedPlans.length) % schedule.chapter_plans.length
+      : Number(schedule.rotation_cursor || 0);
     await Promise.all([
-      adminRest(`telegram_schedules?id=eq.${schedule.id}`, { method: 'PATCH', body: JSON.stringify({ last_run_at: completedAt, last_run_status: status }) }),
+      adminRest(`telegram_schedules?id=eq.${schedule.id}`, { method: 'PATCH', body: JSON.stringify({ last_run_at: completedAt, last_run_status: status, rotation_cursor: nextCursor }) }),
       jobId ? adminRest(`generation_jobs?id=eq.${jobId}`, { method: 'PATCH', body: JSON.stringify({ status: status === 'failed' ? 'failed' : 'completed', output_summary: { generated, published, duplicates, failed }, error_message: errors.length ? errors.join('\n').slice(0, 4000) : null, completed_at: completedAt }) }) : Promise.resolve(null),
     ]);
     return runToClient(updated || { ...run, status, generated_count: generated, published_count: published, duplicate_count: duplicates, failed_count: failed, error: errors.join('\n'), completed_at: completedAt });

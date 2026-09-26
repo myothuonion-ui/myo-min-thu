@@ -123,8 +123,8 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
   }, [loadLocalSettings, refreshStatus]);
 
   const accountLabel = useMemo(() => {
-    if (status?.authorized) return 'Admin connected';
-    if (status?.authenticated) return 'Signed in, not authorized';
+    if (status?.authorized) return 'Signed in · Content admin';
+    if (status?.authenticated) return 'Signed in · Telegram ready';
     return 'Not signed in';
   }, [status]);
   const groupedNvidiaModels = useMemo(() => groupNvidiaModels(Array.from(new Set([nvidiaModel, ...nvidiaModels])).filter(Boolean)), [nvidiaModel, nvidiaModels]);
@@ -245,7 +245,7 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
       setPassword('');
       await refreshStatus();
       window.dispatchEvent(new CustomEvent('topik:admin-auth-changed'));
-      setMessage('Admin account connected.');
+      setMessage('Account connected. Telegram automation is ready to configure.');
     } catch (error: any) {
       setMessage(error?.message || 'Sign in failed.');
     } finally {
@@ -265,7 +265,7 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
       } else {
         await refreshStatus();
         window.dispatchEvent(new CustomEvent('topik:admin-auth-changed'));
-        setMessage('Account created and connected.');
+        setMessage('Account created and connected. You can now configure Telegram automation.');
       }
     } catch (error: any) {
       setMessage(error?.message || 'Sign up failed.');
@@ -340,21 +340,26 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
             <div className="p-5">
               {section === 'account' && (
                 <div>
-                  <div className={`mb-4 rounded-2xl border p-4 ${status?.authorized ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50'}`}>
+                  <div className={`mb-4 rounded-2xl border p-4 ${status?.authenticated ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50'}`}>
                     <div className="flex items-center gap-2">
-                      {status?.authorized && <CheckCircleIcon className="h-5 w-5 text-emerald-600" />}
+                      {status?.authenticated && <CheckCircleIcon className="h-5 w-5 text-emerald-600" />}
                       <div className="font-black text-slate-900">{accountLabel}</div>
                     </div>
                     {status?.email && <div className="mt-1 break-all text-xs font-semibold text-slate-600">{status.email}</div>}
-                    {status?.authorized && (
-                      <button type="button" onClick={handleSignOut} className="mt-3 rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs font-extrabold text-emerald-700">Sign Out</button>
+                    {status?.authenticated && (
+                      <>
+                        <div className="mt-2 text-xs font-semibold leading-relaxed text-slate-600">
+                          Personal Telegram automation is available to every signed-in account. Content Bank editing still requires admin permission.
+                        </div>
+                        <button type="button" onClick={handleSignOut} className="mt-3 rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs font-extrabold text-emerald-700">Sign Out</button>
+                      </>
                     )}
                   </div>
 
-                  {!status?.authorized && (
+                  {!status?.authenticated && (
                     <div className="space-y-3">
                       <div>
-                        <label className="mb-1 block text-xs font-extrabold text-slate-600">Admin email</label>
+                        <label className="mb-1 block text-xs font-extrabold text-slate-600">Email</label>
                         <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" placeholder="your@email.com" className={inputClass} />
                       </div>
                       <div>
@@ -366,7 +371,7 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                         <button type="button" onClick={handleSignUp} disabled={authBusy} className="rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-extrabold text-slate-700 disabled:opacity-50">First-time Sign Up</button>
                       </div>
                       <div className="rounded-xl bg-indigo-50 p-3 text-xs font-semibold leading-relaxed text-indigo-800">
-                        Use the admin email that is allowed in the EPS Content Bank. Your password stays in Supabase Auth and is never stored in GitHub.
+                        Any signed-in account can use its own Telegram bot and channel. Content Bank editing tools need separate admin permission. Your password stays in Supabase Auth.
                       </div>
                     </div>
                   )}
@@ -544,3 +549,4 @@ const RangeRow: React.FC<{
     <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-full accent-indigo-600" />
   </div>
 );
+

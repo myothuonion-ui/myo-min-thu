@@ -4,19 +4,25 @@ import {
   CalendarDaysIcon,
   CheckCircleIcon,
   ClockIcon,
-  ExclamationTriangleIcon,
+  EyeIcon,
+  EyeSlashIcon,
+  KeyIcon,
   PaperAirplaneIcon,
   PlayIcon,
   PlusIcon,
   TrashIcon,
 } from '@heroicons/react/24/solid';
+import { getProviderSettings, onAppSettingsChanged } from '../services/appSettingsService';
 import {
   TELEGRAM_QUESTION_TYPES,
+  cloneChapterPlan,
   createDefaultChapterPlan,
   createDefaultTelegramSchedule,
   deleteTelegramSchedule,
+  disconnectTelegramConnection,
   getTelegramAutomationDashboard,
   runTelegramScheduleNow,
+  saveTelegramConnection,
   saveTelegramSchedule,
   sendTelegramTest,
   type TelegramAutomationDashboard,
@@ -37,27 +43,46 @@ const typeLabels: Record<TelegramQuestionType, string> = {
   listening: 'Listening',
 };
 
+const strategyLabels: Record<TelegramSchedule['chapterStrategy'], string> = {
+  all: 'All selected chapters',
+  sequential: 'Sequential rotation',
+  random: 'Random chapters',
+};
+
 const inputClass = 'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-800 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-100';
 
+function planQuestionCount(plan: TelegramChapterPlan) {
+  return plan.mode === 'smart'
+    ? plan.totalCount
+    : TELEGRAM_QUESTION_TYPES.reduce((sum, type) => sum + Number(plan.counts[type] || 0), 0);
+}
+
 function scheduleQuestionCount(schedule: TelegramSchedule) {
-  return schedule.chapterPlans.reduce((total, plan) => total + (
-    plan.mode === 'smart'
-      ? plan.totalCount
-      : TELEGRAM_QUESTION_TYPES.reduce((sum, type) => sum + Number(plan.counts[type] || 0), 0)
-  ), 0);
+  return schedule.chapterPlans.reduce((total, plan) => total + planQuestionCount(plan), 0);
 }
 
 function runSummary(run: TelegramAutomationDashboard['recentRuns'][number]) {
   return `${run.publishedCount}/${run.requestedCount} sent${run.duplicateCount ? ` · ${run.duplicateCount} duplicate` : ''}`;
 }
 
+function positiveInteger(value: unknown, fallback = 1) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(1, Math.round(number)) : fallback;
+}
+
 export const TelegramAutomationPanel: React.FC = () => {
   const [dashboard, setDashboard] = useState<TelegramAutomationDashboard | null>(null);
   const [draft, setDraft] = useState<TelegramSchedule>(createDefaultTelegramSchedule());
+  const [bulkPlan, setBulkPlan] = useState<TelegramChapterPlan>(createDefaultChapterPlan(1));
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [rangeFrom, setRangeFrom] = useState(1);
   const [rangeTo, setRangeTo] = useState(5);
+  const [connectionName, setConnectionName] = useState('My EPS Channel');
+  const [botToken, setBotToken] = useState('');
+  const [chatId, setChatId] = useState('');
+  const [showBotToken, setShowBotToken] = useState(false);
+  const [geminiAvailable, setGeminiAvailable] = useState(Boolean(getProviderSettings().geminiApiKey));
 
   const refresh = useCallback(async (selectId?: string) => {
     setBusy('refresh');
@@ -65,6 +90,7 @@ export const TelegramAutomationPanel: React.FC = () => {
     try {
       const next = await getTelegramAutomationDashboard();
       setDashboard(next);
+      if (next.connection?.name) setConnectionName(next.connection.name);
       const selected = next.schedules.find((item) => item.id === selectId);
       if (selected) setDraft(selected);
     } catch (error: any) {
@@ -75,8 +101,12 @@ export const TelegramAutomationPanel: React.FC = () => {
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => onAppSettingsChanged(() => setGeminiAvailable(Boolean(getProviderSettings().geminiApiKey))), []);
 
   const totalQuestions = useMemo(() => scheduleQuestionCount(draft), [draft]);
+  const chaptersThisRun = draft.chapterStrategy === 'all'
+    ? draft.chapterPlans.length
+    : Math.min(draft.chapterPlans.length, positiveInteger(draft.chaptersPerRun));
   const recentRunBySchedule = useMemo(() => {
     const map = new Map<string, TelegramAutomationDashboard['recentRuns'][number]>();
     for (const run of dashboard?.recentRuns || []) if (!map.has(run.scheduleId)) map.set(run.scheduleId, run);
@@ -90,18 +120,79 @@ export const TelegramAutomationPanel: React.FC = () => {
     }));
   };
 
+  const updateBulkPlan = (updater: (plan: TelegramChapterPlan) => TelegramChapterPlan) => {
+    setBulkPlan((current) => updater(current));
+  };
+
   const addRange = (all = false) => {
     const start = all ? 1 : Math.min(rangeFrom, rangeTo);
     const end = all ? 60 : Math.max(rangeFrom, rangeTo);
     setDraft((current) => {
       const byChapter = new Map<number, TelegramChapterPlan>(current.chapterPlans.map((plan) => [plan.chapter, plan]));
       for (let chapter = Math.max(1, start); chapter <= Math.min(60, end); chapter += 1) {
-        if (!byChapter.has(chapter)) {
-          byChapter.set(chapter, { ...createDefaultChapterPlan(chapter), mode: 'smart', totalCount: 1 });
-        }
+        if (!byChapter.has(chapter)) byChapter.set(chapter, cloneChapterPlan(bulkPlan, chapter));
       }
       return { ...current, chapterPlans: [...byChapter.values()].sort((a, b) => a.chapter - b.chapter) };
     });
+  };
+
+  const applyTemplateToAll = () => {
+    setDraft((current) => ({
+      ...current,
+      chapterPlans: current.chapterPlans.map((plan) => cloneChapterPlan(bulkPlan, plan.chapter)),
+    }));
+    setMessage('Question template applied to every selected chapter. You can still customize individual chapters below.');
+  };
+
+  const connect = async () => {
+    const geminiApiKey = getProviderSettings().geminiApiKey;
+    if (!dashboard?.connection && !botToken.trim()) {
+      setMessage('Enter the Bot Token from BotFather.');
+      return;
+    }
+    if (!dashboard?.connection && !chatId.trim()) {
+      setMessage('Enter a Telegram channel @username or -100… channel ID.');
+      return;
+    }
+    if (!dashboard?.connection?.geminiReady && !geminiApiKey) {
+      setMessage('Save your Gemini API key in the API Keys tab first. Telegram reuses that key.');
+      return;
+    }
+    setBusy('connect');
+    setMessage('Checking the bot, channel admin permission, and Gemini key…');
+    try {
+      const next = await saveTelegramConnection({
+        name: connectionName,
+        botToken,
+        chatId,
+        geminiApiKey,
+      });
+      setDashboard(next);
+      setBotToken('');
+      setChatId('');
+      setShowBotToken(false);
+      setMessage('Connection saved securely. A test message was sent to the Telegram channel.');
+    } catch (error: any) {
+      setMessage(error?.message || 'Telegram connection failed.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const disconnect = async () => {
+    if (!window.confirm('Disconnect Telegram? Existing schedules will be turned off, but their history will stay.')) return;
+    setBusy('disconnect');
+    setMessage(null);
+    try {
+      await disconnectTelegramConnection();
+      setDraft((current) => ({ ...current, enabled: false }));
+      await refresh(draft.id);
+      setMessage('Telegram disconnected. Existing schedules were turned off.');
+    } catch (error: any) {
+      setMessage(error?.message || 'Telegram disconnect failed.');
+    } finally {
+      setBusy(null);
+    }
   };
 
   const save = async () => {
@@ -162,26 +253,56 @@ export const TelegramAutomationPanel: React.FC = () => {
     }
   };
 
+  const addOneChapter = () => {
+    const used = new Set(draft.chapterPlans.map((item) => item.chapter));
+    const chapter = Array.from({ length: 60 }, (_, index) => index + 1).find((item) => !used.has(item));
+    if (chapter) setDraft((current) => ({ ...current, chapterPlans: [...current.chapterPlans, cloneChapterPlan(bulkPlan, chapter)].sort((a, b) => a.chapter - b.chapter) }));
+  };
+
+  const connection = dashboard?.connection;
+
   return (
     <div className="space-y-5">
-      <div className={`rounded-2xl border p-4 ${dashboard?.configured.ready ? 'border-emerald-200 bg-emerald-50' : 'border-amber-200 bg-amber-50'}`}>
+      <div className={`rounded-2xl border p-4 ${dashboard?.configured.ready ? 'border-emerald-200 bg-emerald-50' : 'border-sky-200 bg-sky-50'}`}>
         <div className="flex items-start gap-3">
-          {dashboard?.configured.ready ? <CheckCircleIcon className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600" /> : <ExclamationTriangleIcon className="mt-0.5 h-6 w-6 shrink-0 text-amber-600" />}
+          {dashboard?.configured.ready ? <CheckCircleIcon className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600" /> : <PaperAirplaneIcon className="mt-0.5 h-6 w-6 shrink-0 text-sky-600" />}
           <div className="min-w-0 flex-1">
-            <div className="font-black text-slate-950">{dashboard?.configured.ready ? 'Telegram automation ready' : 'Server connection required'}</div>
+            <div className="font-black text-slate-950">{dashboard?.configured.ready ? 'Your Telegram connection is ready' : 'Connect your Telegram channel'}</div>
             <div className="mt-1 text-xs font-semibold leading-relaxed text-slate-600">
               {dashboard?.configured.ready
-                ? `Bot and Gemini are connected${dashboard.destination ? ` · ${dashboard.destination}` : ''}.`
-                : `Supabase needs ${dashboard?.configured.telegram ? '' : 'TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID'}${!dashboard?.configured.telegram && !dashboard?.configured.gemini ? ' and ' : ''}${dashboard?.configured.gemini ? '' : 'GEMINI_API_KEY'}. Tokens never enter the APK.`}
+                ? `${connection?.botUsername || 'Bot'} → ${connection?.destination || 'channel'}${connection?.channelTitle ? ` · ${connection.channelTitle}` : ''}`
+                : 'Each signed-in user connects their own bot and channel. Credentials are encrypted in Supabase Vault.'}
             </div>
           </div>
           <button type="button" onClick={() => void refresh(draft.id)} disabled={busy === 'refresh'} className="rounded-xl border border-slate-200 bg-white p-2 text-slate-600 disabled:opacity-50" aria-label="Refresh Telegram status">
             <ArrowPathIcon className={`h-5 w-5 ${busy === 'refresh' ? 'animate-spin' : ''}`} />
           </button>
         </div>
-        <button type="button" onClick={testConnection} disabled={!dashboard?.configured.telegram || busy === 'test'} className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-xs font-extrabold text-white disabled:bg-slate-300">
-          <PaperAirplaneIcon className="h-4 w-4" /> {busy === 'test' ? 'Sending…' : 'Send test message'}
-        </button>
+
+        <div className="mt-4 space-y-3 rounded-2xl border border-white/80 bg-white/80 p-3">
+          <label className="block"><span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-500">Connection name</span><input value={connectionName} maxLength={60} onChange={(event) => setConnectionName(event.target.value)} placeholder="My EPS Channel" className={inputClass} /></label>
+          <label className="block">
+            <span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-500">Bot Token</span>
+            <div className="relative">
+              <input type={showBotToken ? 'text' : 'password'} value={botToken} onChange={(event) => setBotToken(event.target.value)} placeholder={connection ? 'Leave blank to keep the current token' : 'Paste the token from BotFather'} className={`${inputClass} pr-11`} autoComplete="off" />
+              <button type="button" onClick={() => setShowBotToken((value) => !value)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" aria-label={showBotToken ? 'Hide token' : 'Show token'}>{showBotToken ? <EyeSlashIcon className="h-5 w-5" /> : <EyeIcon className="h-5 w-5" />}</button>
+            </div>
+          </label>
+          <label className="block"><span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-500">Channel username or ID</span><input value={chatId} maxLength={128} onChange={(event) => setChatId(event.target.value)} placeholder={connection ? 'Leave blank to keep the current channel' : '@channelname or -100…'} className={inputClass} autoComplete="off" /></label>
+          <div className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 ${geminiAvailable || connection?.geminiReady ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>
+            <div><div className="text-xs font-black">Gemini API key</div><div className="text-[10px] font-semibold">{geminiAvailable ? 'Ready from API Keys settings' : connection?.geminiReady ? 'Encrypted server copy is ready' : 'Missing — add it in API Keys'}</div></div>
+            <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'api' }))} className="flex items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 text-[10px] font-black text-indigo-700"><KeyIcon className="h-4 w-4" /> API Keys</button>
+          </div>
+          <button type="button" onClick={connect} disabled={busy === 'connect'} className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 text-xs font-extrabold text-white disabled:bg-slate-300"><CheckCircleIcon className="h-4 w-4" /> {busy === 'connect' ? 'Testing and saving…' : connection ? 'Test & update connection' : 'Test & save connection'}</button>
+          <div className="text-[10px] font-semibold leading-relaxed text-slate-500">Add the bot as a Channel administrator before connecting. The saved Gemini key is copied from API Keys and encrypted for closed-app scheduling.</div>
+        </div>
+
+        {dashboard?.configured.ready && (
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <button type="button" onClick={testConnection} disabled={busy === 'test'} className="flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-extrabold text-white disabled:bg-slate-300"><PaperAirplaneIcon className="h-4 w-4" /> {busy === 'test' ? 'Sending…' : 'Send test'}</button>
+            <button type="button" onClick={disconnect} disabled={busy === 'disconnect'} className="rounded-xl border border-rose-200 bg-white px-3 py-2.5 text-xs font-extrabold text-rose-700 disabled:opacity-50">Disconnect</button>
+          </div>
+        )}
       </div>
 
       {(dashboard?.schedules.length || 0) > 0 && (
@@ -193,7 +314,8 @@ export const TelegramAutomationPanel: React.FC = () => {
               return (
                 <button key={schedule.id} type="button" onClick={() => setDraft(schedule)} className={`rounded-2xl border p-3 text-left ${draft.id === schedule.id ? 'border-sky-400 bg-sky-50' : 'border-slate-200 bg-white'}`}>
                   <div className="flex items-center justify-between gap-2"><span className="truncate text-sm font-black text-slate-900">{schedule.name}</span><span className={`rounded-full px-2 py-1 text-[10px] font-black ${schedule.enabled ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{schedule.enabled ? 'ON' : 'OFF'}</span></div>
-                  <div className="mt-1 text-[11px] font-semibold text-slate-500">{schedule.localTime} · {schedule.timezone} · {schedule.chapterPlans.length} chapter(s)</div>
+                  <div className="mt-1 text-[11px] font-semibold text-slate-500">{schedule.localTime} · {schedule.timezone} · {schedule.chapterPlans.length} selected</div>
+                  <div className="mt-1 text-[10px] font-bold text-slate-500">{strategyLabels[schedule.chapterStrategy]}{schedule.chapterStrategy === 'all' ? '' : ` · ${schedule.chaptersPerRun}/run`}</div>
                   {run && <div className="mt-1 text-[10px] font-bold text-slate-500">Last: {run.status} · {runSummary(run)}</div>}
                 </button>
               );
@@ -205,59 +327,79 @@ export const TelegramAutomationPanel: React.FC = () => {
 
       <div className="rounded-2xl border border-slate-200 bg-white p-4">
         <div className="flex items-center gap-2 text-base font-black text-slate-950"><CalendarDaysIcon className="h-5 w-5 text-sky-600" /> Schedule</div>
-        <label className="mt-3 block">
-          <span className="mb-1 block text-xs font-extrabold text-slate-600">Schedule name</span>
-          <input value={draft.name} maxLength={80} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} className={inputClass} />
-        </label>
+        <label className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Schedule name</span><input value={draft.name} maxLength={80} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} className={inputClass} /></label>
         <div className="mt-3 grid grid-cols-2 gap-2">
           <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Timezone</span><select value={draft.timezone} onChange={(event) => setDraft((current) => ({ ...current, timezone: event.target.value as TelegramSchedule['timezone'] }))} className={inputClass}><option value="Asia/Seoul">Korea · Seoul</option><option value="Asia/Yangon">Myanmar · Yangon</option><option value="UTC">UTC</option></select></label>
           <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Post time</span><input type="time" value={draft.localTime} onChange={(event) => setDraft((current) => ({ ...current, localTime: event.target.value }))} className={inputClass} /></label>
         </div>
-        <div className="mt-3 grid grid-cols-7 gap-1">
-          {dayChoices.map(([day, label]) => <button key={day} type="button" onClick={() => setDraft((current) => ({ ...current, daysOfWeek: current.daysOfWeek.includes(day) ? current.daysOfWeek.filter((item) => item !== day) : [...current.daysOfWeek, day] }))} className={`rounded-lg py-2 text-[10px] font-black ${draft.daysOfWeek.includes(day) ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-500'}`}>{label}</button>)}
-        </div>
+        <div className="mt-3 grid grid-cols-7 gap-1">{dayChoices.map(([day, label]) => <button key={day} type="button" onClick={() => setDraft((current) => ({ ...current, daysOfWeek: current.daysOfWeek.includes(day) ? current.daysOfWeek.filter((item) => item !== day) : [...current.daysOfWeek, day] }))} className={`rounded-lg py-2 text-[10px] font-black ${draft.daysOfWeek.includes(day) ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-500'}`}>{label}</button>)}</div>
         <div className="mt-3 grid grid-cols-2 gap-2">
           <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Difficulty</span><select value={draft.difficulty} onChange={(event) => setDraft((current) => ({ ...current, difficulty: event.target.value as TelegramSchedule['difficulty'] }))} className={inputClass}><option value="mixed">Mixed</option><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select></label>
           <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Caption style</span><select value={draft.captionStyle} onChange={(event) => setDraft((current) => ({ ...current, captionStyle: event.target.value as TelegramSchedule['captionStyle'] }))} className={inputClass}><option value="mixed">Mixed</option><option value="friendly">Friendly</option><option value="exam">Exam</option><option value="challenge">Challenge</option></select></label>
         </div>
-        <label className="mt-3 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-3"><span><span className="block text-sm font-black text-slate-800">Automation enabled</span><span className="block text-[11px] font-semibold text-slate-500">Runs on the selected days while the app is closed.</span></span><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft((current) => ({ ...current, enabled: event.target.checked }))} className="h-5 w-5 accent-sky-600" /></label>
+        <label className="mt-3 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-3"><span><span className="block text-sm font-black text-slate-800">Automation enabled</span><span className="block text-[11px] font-semibold text-slate-500">Runs on selected days while the app is closed.</span></span><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft((current) => ({ ...current, enabled: event.target.checked }))} className="h-5 w-5 accent-sky-600" /></label>
       </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-4">
-        <div className="flex items-center justify-between gap-3"><div><div className="text-base font-black text-slate-950">Chapter plans</div><div className="text-[11px] font-semibold text-slate-500">Each chapter keeps its own mode and question counts.</div></div><div className={`rounded-full px-3 py-1 text-xs font-black ${totalQuestions > 60 ? 'bg-rose-100 text-rose-700' : 'bg-sky-100 text-sky-700'}`}>{totalQuestions}/60 Q</div></div>
+        <div className="flex items-start justify-between gap-3"><div><div className="text-base font-black text-slate-950">1. Select chapters</div><div className="text-[11px] font-semibold text-slate-500">Choose one chapter, a range, or all Chapters 1–60.</div></div><div className="rounded-full bg-sky-100 px-3 py-1 text-xs font-black text-sky-700">{draft.chapterPlans.length} selected</div></div>
         <div className="mt-3 grid grid-cols-[1fr_1fr_auto] gap-2">
-          <input type="number" min={1} max={60} value={rangeFrom} onChange={(event) => setRangeFrom(Number(event.target.value))} className={inputClass} aria-label="Range start chapter" />
-          <input type="number" min={1} max={60} value={rangeTo} onChange={(event) => setRangeTo(Number(event.target.value))} className={inputClass} aria-label="Range end chapter" />
-          <button type="button" onClick={() => addRange()} className="rounded-xl bg-slate-900 px-3 text-xs font-extrabold text-white">Add range</button>
+          <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">From chapter</span><input type="number" min={1} max={60} value={rangeFrom} onChange={(event) => setRangeFrom(Number(event.target.value))} className={inputClass} /></label>
+          <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">To chapter</span><input type="number" min={1} max={60} value={rangeTo} onChange={(event) => setRangeTo(Number(event.target.value))} className={inputClass} /></label>
+          <button type="button" onClick={() => addRange()} className="mt-5 rounded-xl bg-slate-900 px-3 text-xs font-extrabold text-white">Add range</button>
         </div>
-        <div className="mt-2 flex gap-2"><button type="button" onClick={() => { const used = new Set(draft.chapterPlans.map((item) => item.chapter)); const chapter = Array.from({ length: 60 }, (_, index) => index + 1).find((item) => !used.has(item)); if (chapter) setDraft((current) => ({ ...current, chapterPlans: [...current.chapterPlans, createDefaultChapterPlan(chapter)].sort((a, b) => a.chapter - b.chapter) })); }} className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-extrabold text-slate-700"><PlusIcon className="h-4 w-4" /> Add chapter</button><button type="button" onClick={() => addRange(true)} className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-extrabold text-slate-700">Add all 1–60</button></div>
+        <div className="mt-2 flex gap-2"><button type="button" onClick={addOneChapter} className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-extrabold text-slate-700"><PlusIcon className="h-4 w-4" /> Add one</button><button type="button" onClick={() => addRange(true)} className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-extrabold text-slate-700">Add all 1–60</button></div>
 
-        <div className="mt-4 space-y-3">
-          {draft.chapterPlans.map((plan, index) => (
-            <details key={`${plan.chapter}-${index}`} open={draft.chapterPlans.length <= 3} className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
-              <summary className="cursor-pointer list-none"><div className="flex items-center justify-between gap-2"><span className="font-black text-slate-900">Chapter {plan.chapter}</span><span className="text-xs font-bold text-slate-500">{plan.mode === 'smart' ? `Smart · ${plan.totalCount} Q` : `Fixed · ${TELEGRAM_QUESTION_TYPES.reduce((sum, type) => sum + plan.counts[type], 0)} Q`}</span></div></summary>
-              <div className="mt-3 grid grid-cols-[1fr_1fr_auto] gap-2">
-                <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">Chapter</span><select value={plan.chapter} onChange={(event) => updatePlan(index, (current) => ({ ...current, chapter: Number(event.target.value) }))} className={inputClass}>{Array.from({ length: 60 }, (_, item) => <option key={item + 1} value={item + 1}>Chapter {item + 1}</option>)}</select></label>
-                <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">Mode</span><select value={plan.mode} onChange={(event) => updatePlan(index, (current) => ({ ...current, mode: event.target.value as TelegramChapterPlan['mode'] }))} className={inputClass}><option value="fixed">Fixed counts</option><option value="smart">Smart full chapter</option></select></label>
-                <button type="button" aria-label={`Remove chapter ${plan.chapter}`} onClick={() => setDraft((current) => ({ ...current, chapterPlans: current.chapterPlans.filter((_, item) => item !== index) }))} className="mt-5 rounded-xl border border-rose-200 bg-white p-2.5 text-rose-600"><TrashIcon className="h-5 w-5" /></button>
-              </div>
-              {plan.mode === 'fixed' ? (
-                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">{TELEGRAM_QUESTION_TYPES.map((type) => <label key={type}><span className="mb-1 block text-[10px] font-black text-slate-500">{typeLabels[type]}</span><input type="number" min={0} max={20} value={plan.counts[type]} onChange={(event) => updatePlan(index, (current) => ({ ...current, counts: { ...current.counts, [type]: Math.max(0, Number(event.target.value)) } }))} className={inputClass} /></label>)}</div>
-              ) : (
-                <div className="mt-3"><label><span className="mb-1 block text-[10px] font-black text-slate-500">Total questions after full chapter scan</span><input type="number" min={1} max={20} value={plan.totalCount} onChange={(event) => updatePlan(index, (current) => ({ ...current, totalCount: Math.max(1, Number(event.target.value)) }))} className={inputClass} /></label><div className="mt-2 flex flex-wrap gap-1.5">{TELEGRAM_QUESTION_TYPES.map((type) => <button key={type} type="button" onClick={() => updatePlan(index, (current) => ({ ...current, allowedTypes: current.allowedTypes.includes(type) ? current.allowedTypes.filter((item) => item !== type) : [...current.allowedTypes, type] }))} className={`rounded-full px-3 py-1.5 text-[10px] font-black ${plan.allowedTypes.includes(type) ? 'bg-sky-600 text-white' : 'bg-white text-slate-500'}`}>{typeLabels[type]}</button>)}</div></div>
-              )}
-            </details>
-          ))}
+        <div className="mt-4 rounded-2xl bg-slate-50 p-3">
+          <div className="text-sm font-black text-slate-900">2. Chapters used each run</div>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">Order</span><select value={draft.chapterStrategy} onChange={(event) => setDraft((current) => ({ ...current, chapterStrategy: event.target.value as TelegramSchedule['chapterStrategy'] }))} className={inputClass}><option value="sequential">Sequential rotation</option><option value="random">Random chapters</option><option value="all">All selected every run</option></select></label>
+            <label className={draft.chapterStrategy === 'all' ? 'opacity-50' : ''}><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">Chapters per run</span><input type="number" min={1} max={60} disabled={draft.chapterStrategy === 'all'} value={draft.chaptersPerRun} onChange={(event) => setDraft((current) => ({ ...current, chaptersPerRun: positiveInteger(event.target.value) }))} className={inputClass} /></label>
+          </div>
+          <div className="mt-2 text-[11px] font-semibold text-slate-600">Next run uses <b>{chaptersThisRun}</b> chapter(s). Sequential continues from the next chapter on the following run; Random chooses a new set.</div>
         </div>
+
+        <div className="mt-4 rounded-2xl border border-sky-100 bg-sky-50 p-3">
+          <div className="flex items-center justify-between gap-2"><div><div className="text-sm font-black text-slate-900">3. Question template</div><div className="text-[10px] font-semibold text-slate-500">New chapters use this plan. Apply it to all, then customize any chapter below.</div></div><div className="rounded-full bg-white px-2.5 py-1 text-[10px] font-black text-sky-700">{planQuestionCount(bulkPlan)} Q/chapter</div></div>
+          <label className="mt-2 block"><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">Generation mode</span><select value={bulkPlan.mode} onChange={(event) => updateBulkPlan((current) => ({ ...current, mode: event.target.value as TelegramChapterPlan['mode'] }))} className={inputClass}><option value="fixed">Fixed counts</option><option value="smart">Smart full chapter</option></select></label>
+          {bulkPlan.mode === 'fixed' ? (
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">{TELEGRAM_QUESTION_TYPES.map((type) => <label key={type}><span className="mb-1 block text-[10px] font-black text-slate-500">{typeLabels[type]}</span><input type="number" min={0} max={100} value={bulkPlan.counts[type]} onChange={(event) => updateBulkPlan((current) => ({ ...current, counts: { ...current.counts, [type]: Math.max(0, Number(event.target.value) || 0) } }))} className={inputClass} /></label>)}</div>
+          ) : (
+            <div className="mt-2"><label><span className="mb-1 block text-[10px] font-black text-slate-500">Questions per chapter after full scan</span><input type="number" min={1} max={100} value={bulkPlan.totalCount} onChange={(event) => updateBulkPlan((current) => ({ ...current, totalCount: positiveInteger(event.target.value) }))} className={inputClass} /></label><div className="mt-2 flex flex-wrap gap-1.5">{TELEGRAM_QUESTION_TYPES.map((type) => <button key={type} type="button" onClick={() => updateBulkPlan((current) => ({ ...current, allowedTypes: current.allowedTypes.includes(type) ? current.allowedTypes.filter((item) => item !== type) : [...current.allowedTypes, type] }))} className={`rounded-full px-3 py-1.5 text-[10px] font-black ${bulkPlan.allowedTypes.includes(type) ? 'bg-sky-600 text-white' : 'bg-white text-slate-500'}`}>{typeLabels[type]}</button>)}</div></div>
+          )}
+          <button type="button" onClick={applyTemplateToAll} disabled={!draft.chapterPlans.length} className="mt-3 w-full rounded-xl bg-sky-600 px-3 py-2.5 text-xs font-extrabold text-white disabled:bg-slate-300">Apply template to all selected chapters</button>
+        </div>
+
+        <div className="mt-4 flex items-center justify-between gap-2"><div><div className="text-sm font-black text-slate-900">4. Individual chapter overrides</div><div className="text-[10px] font-semibold text-slate-500">Optional — open a chapter only when it needs different counts.</div></div><div className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-black text-indigo-700">{totalQuestions} Q selected</div></div>
+        <div className="mt-3 space-y-3">
+          {draft.chapterPlans.map((plan, index) => {
+            const used = new Set(draft.chapterPlans.filter((_, item) => item !== index).map((item) => item.chapter));
+            return (
+              <details key={`${plan.chapter}-${index}`} open={draft.chapterPlans.length <= 3} className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                <summary className="cursor-pointer list-none"><div className="flex items-center justify-between gap-2"><span className="font-black text-slate-900">Chapter {plan.chapter}</span><span className="text-xs font-bold text-slate-500">{plan.mode === 'smart' ? `Smart · ${plan.totalCount} Q` : `Fixed · ${planQuestionCount(plan)} Q`}</span></div></summary>
+                <div className="mt-3 grid grid-cols-[1fr_1fr_auto] gap-2">
+                  <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">Chapter</span><select value={plan.chapter} onChange={(event) => updatePlan(index, (current) => ({ ...current, chapter: Number(event.target.value) }))} className={inputClass}>{Array.from({ length: 60 }, (_, item) => item + 1).filter((chapter) => chapter === plan.chapter || !used.has(chapter)).map((chapter) => <option key={chapter} value={chapter}>Chapter {chapter}</option>)}</select></label>
+                  <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">Mode</span><select value={plan.mode} onChange={(event) => updatePlan(index, (current) => ({ ...current, mode: event.target.value as TelegramChapterPlan['mode'] }))} className={inputClass}><option value="fixed">Fixed counts</option><option value="smart">Smart full chapter</option></select></label>
+                  <button type="button" aria-label={`Remove chapter ${plan.chapter}`} onClick={() => setDraft((current) => ({ ...current, chapterPlans: current.chapterPlans.filter((_, item) => item !== index) }))} className="mt-5 rounded-xl border border-rose-200 bg-white p-2.5 text-rose-600"><TrashIcon className="h-5 w-5" /></button>
+                </div>
+                {plan.mode === 'fixed' ? (
+                  <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">{TELEGRAM_QUESTION_TYPES.map((type) => <label key={type}><span className="mb-1 block text-[10px] font-black text-slate-500">{typeLabels[type]}</span><input type="number" min={0} max={100} value={plan.counts[type]} onChange={(event) => updatePlan(index, (current) => ({ ...current, counts: { ...current.counts, [type]: Math.max(0, Number(event.target.value) || 0) } }))} className={inputClass} /></label>)}</div>
+                ) : (
+                  <div className="mt-3"><label><span className="mb-1 block text-[10px] font-black text-slate-500">Questions after full chapter scan</span><input type="number" min={1} max={100} value={plan.totalCount} onChange={(event) => updatePlan(index, (current) => ({ ...current, totalCount: positiveInteger(event.target.value) }))} className={inputClass} /></label><div className="mt-2 flex flex-wrap gap-1.5">{TELEGRAM_QUESTION_TYPES.map((type) => <button key={type} type="button" onClick={() => updatePlan(index, (current) => ({ ...current, allowedTypes: current.allowedTypes.includes(type) ? current.allowedTypes.filter((item) => item !== type) : [...current.allowedTypes, type] }))} className={`rounded-full px-3 py-1.5 text-[10px] font-black ${plan.allowedTypes.includes(type) ? 'bg-sky-600 text-white' : 'bg-white text-slate-500'}`}>{typeLabels[type]}</button>)}</div></div>
+                )}
+              </details>
+            );
+          })}
+        </div>
+        <div className="mt-3 rounded-xl bg-indigo-50 px-3 py-2 text-[11px] font-semibold leading-relaxed text-indigo-800">There is no 60-question global cap. “60” refers only to the available textbook chapters.</div>
       </div>
 
       <div className="grid grid-cols-2 gap-2">
-        <button type="button" onClick={save} disabled={busy === 'save' || totalQuestions < 1 || totalQuestions > 60 || draft.chapterPlans.length < 1 || draft.daysOfWeek.length < 1} className="rounded-xl bg-slate-950 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300">{busy === 'save' ? 'Saving…' : 'Save schedule'}</button>
+        <button type="button" onClick={save} disabled={busy === 'save' || totalQuestions < 1 || draft.chapterPlans.length < 1 || draft.daysOfWeek.length < 1} className="rounded-xl bg-slate-950 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300">{busy === 'save' ? 'Saving…' : 'Save schedule'}</button>
         <button type="button" onClick={() => void runNow(draft.id)} disabled={!draft.id || !dashboard?.configured.ready || busy === `run:${draft.id}`} className="flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300"><PlayIcon className="h-4 w-4" /> {busy === `run:${draft.id}` ? 'Running…' : 'Run now'}</button>
       </div>
       {draft.id && <button type="button" onClick={() => void removeSchedule(draft.id)} disabled={busy === `delete:${draft.id}`} className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-white px-4 py-2.5 text-xs font-extrabold text-rose-700"><TrashIcon className="h-4 w-4" /> Delete schedule</button>}
-      {message && <div className={`rounded-xl p-3 text-xs font-bold leading-relaxed ${/fail|error|required|unable/i.test(message) ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}`}>{message}</div>}
-      <div className="flex items-start gap-2 rounded-xl bg-slate-100 p-3 text-[11px] font-semibold leading-relaxed text-slate-600"><ClockIcon className="mt-0.5 h-4 w-4 shrink-0" /> Scheduled times follow the chosen timezone. Duplicate questions are skipped, and every run is recorded with sent, skipped, and failed counts.</div>
+      {message && <div className={`rounded-xl p-3 text-xs font-bold leading-relaxed ${/fail|error|required|unable|missing|enter|first/i.test(message) ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}`}>{message}</div>}
+      <div className="flex items-start gap-2 rounded-xl bg-slate-100 p-3 text-[11px] font-semibold leading-relaxed text-slate-600"><ClockIcon className="mt-0.5 h-4 w-4 shrink-0" /> Scheduled times follow the chosen timezone. Duplicate questions are skipped, and every run records sent, skipped, and failed counts.</div>
     </div>
   );
 };
