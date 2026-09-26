@@ -108,6 +108,9 @@ export interface ScheduleRecord {
   enabled: boolean;
   timezone: 'Asia/Seoul' | 'Asia/Yangon' | 'UTC';
   local_time: string;
+  post_times: string[];
+  post_interval_minutes: number;
+  max_posts_per_run: number | null;
   days_of_week: number[];
   difficulty: 'easy' | 'medium' | 'hard' | 'mixed';
   caption_style: 'mixed' | 'friendly' | 'exam' | 'challenge';
@@ -129,8 +132,13 @@ export function normalizeScheduleInput(input: any, owner: { id: string; email: s
   const name = cleanText(input?.name, 80);
   if (!name) throw new Error('Schedule name is required.');
   const timezone = ['Asia/Seoul', 'Asia/Yangon', 'UTC'].includes(input?.timezone) ? input.timezone : 'Asia/Seoul';
-  const localTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(input?.localTime || '')) ? String(input.localTime) : '';
-  if (!localTime) throw new Error('Choose a valid schedule time.');
+  const rawTimes = Array.isArray(input?.postTimes) && input.postTimes.length ? input.postTimes : [input?.localTime];
+  const postTimes = [...new Set(rawTimes.map((value: unknown) => String(value || '').slice(0, 5)))]
+    .filter((value) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value))
+    .sort();
+  if (!postTimes.length) throw new Error('Choose at least one valid daily start time.');
+  if (postTimes.length > 96) throw new Error('Choose no more than 96 daily start times.');
+  const localTime = postTimes[0];
   const days = [...new Set((Array.isArray(input?.daysOfWeek) ? input.daysOfWeek : []).map(Number))]
     .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6)
     .sort((a, b) => a - b);
@@ -164,6 +172,9 @@ export function normalizeScheduleInput(input: any, owner: { id: string; email: s
     enabled: input?.enabled !== false,
     timezone,
     local_time: localTime,
+    post_times: postTimes,
+    post_interval_minutes: clampInt(input?.postIntervalMinutes, 0, 1440),
+    max_posts_per_run: input?.maxPostsPerRun == null ? null : clampInt(input.maxPostsPerRun, 1, 10_000),
     days_of_week: days,
     difficulty: ['easy', 'medium', 'hard', 'mixed'].includes(input?.difficulty) ? input.difficulty : 'mixed',
     caption_style: ['mixed', 'friendly', 'exam', 'challenge'].includes(input?.captionStyle) ? input.captionStyle : 'mixed',
@@ -181,6 +192,9 @@ export function scheduleToClient(row: ScheduleRecord) {
     enabled: row.enabled,
     timezone: row.timezone,
     localTime: String(row.local_time || '').slice(0, 5),
+    postTimes: (Array.isArray(row.post_times) && row.post_times.length ? row.post_times : [row.local_time]).map((value) => String(value || '').slice(0, 5)),
+    postIntervalMinutes: Number(row.post_interval_minutes || 0),
+    maxPostsPerRun: row.max_posts_per_run == null ? null : Number(row.max_posts_per_run),
     daysOfWeek: row.days_of_week || [],
     difficulty: row.difficulty,
     captionStyle: row.caption_style,
@@ -241,8 +255,9 @@ function formatLocalParts(date: Date, timezone: string) {
 
 export function scheduledRunKey(schedule: ScheduleRecord, now = new Date()) {
   const local = formatLocalParts(now, schedule.timezone);
-  const expectedTime = String(schedule.local_time).slice(0, 5);
-  if (!schedule.enabled || local.time !== expectedTime || !schedule.days_of_week.includes(local.day)) return null;
+  const expectedTimes = (Array.isArray(schedule.post_times) && schedule.post_times.length ? schedule.post_times : [schedule.local_time])
+    .map((value) => String(value || '').slice(0, 5));
+  if (!schedule.enabled || !expectedTimes.includes(local.time) || !schedule.days_of_week.includes(local.day)) return null;
   return `${local.date}T${local.time}@${schedule.timezone}`;
 }
 
@@ -432,22 +447,30 @@ function extractGeminiText(payload: any) {
 }
 
 async function callGeminiJson(prompt: string, apiKey: string) {
-  const model = Deno.env.get('GEMINI_MODEL') || 'gemini-2.5-flash';
+  const configured = cleanText(Deno.env.get('GEMINI_MODEL'), 120);
+  const models = [...new Set([configured, 'gemini-3.8-flash', 'gemini-3.5-flash'].filter(Boolean))];
   let lastError = '';
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.45, responseMimeType: 'application/json' },
-      }),
-    });
-    const payload = await response.json().catch(() => ({}));
-    if (response.ok) return extractGeminiText(payload);
-    lastError = cleanText(payload?.error?.message || `Gemini request failed (${response.status})`, 800);
-    if (attempt === 0 && (response.status === 429 || response.status >= 500)) await new Promise((resolve) => setTimeout(resolve, 1500));
-    else break;
+  for (const model of models) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.45, responseMimeType: 'application/json' },
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (response.ok) return extractGeminiText(payload);
+      lastError = cleanText(payload?.error?.message || `Gemini request failed (${response.status})`, 800);
+      const unavailable = /no longer available|not found|unsupported|does not exist/i.test(lastError);
+      if (unavailable) break;
+      if (attempt === 0 && (response.status === 429 || response.status >= 500)) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        continue;
+      }
+      throw new Error(lastError);
+    }
   }
   throw new Error(lastError || 'Gemini did not return a response.');
 }
