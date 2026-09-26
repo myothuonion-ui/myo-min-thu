@@ -25,6 +25,9 @@ export interface TelegramSchedule {
   enabled: boolean;
   timezone: 'Asia/Seoul' | 'Asia/Yangon' | 'UTC';
   localTime: string;
+  postTimes: string[];
+  postIntervalMinutes: number;
+  maxPostsPerRun: number | null;
   daysOfWeek: number[];
   difficulty: 'easy' | 'medium' | 'hard' | 'mixed';
   captionStyle: 'mixed' | 'friendly' | 'exam' | 'challenge';
@@ -108,6 +111,9 @@ export function createDefaultTelegramSchedule(): TelegramSchedule {
     enabled: true,
     timezone: 'Asia/Seoul',
     localTime: '20:00',
+    postTimes: ['20:00'],
+    postIntervalMinutes: 5,
+    maxPostsPerRun: null,
     daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
     difficulty: 'mixed',
     captionStyle: 'mixed',
