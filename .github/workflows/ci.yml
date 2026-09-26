@@ -23,5 +23,8 @@ jobs:
           node --check desktop/preload.cjs
       - name: Verify web app, types, and runtime contracts
         run: npm run verify
-      - name: Verify Supabase Edge Function bundle
-        run: npx esbuild supabase/functions/chapter-context/index.ts --bundle --platform=neutral --external:jsr:* --outfile=/tmp/chapter-context.js
+      - name: Verify Supabase Edge Function bundles
+        run: |
+          npx esbuild supabase/functions/chapter-context/index.ts --bundle --platform=neutral --external:jsr:* --outfile=/tmp/chapter-context.js
+          npx esbuild supabase/functions/telegram-automation/index.ts --bundle --platform=neutral --external:jsr:* --outfile=/tmp/telegram-automation.js
+          npx esbuild supabase/functions/telegram-scheduler/index.ts --bundle --platform=neutral --external:jsr:* --outfile=/tmp/telegram-scheduler.js
