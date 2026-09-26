@@ -253,6 +253,9 @@ test('Telegram automation is multi-user, Vault-backed, chapter-aware, and server
   assert.match(panel, /Sequential rotation/);
   assert.match(panel, /Random chapters/);
   assert.match(panel, /Apply template to all selected chapters/);
+  assert.match(panel, /Use range/);
+  assert.match(panel, /Unlimited · all planned/);
+  assert.match(panel, /Gap between posts/);
   assert.match(panel, /no 60-question global cap/i);
   assert.match(panel, /Fixed counts/);
   assert.match(panel, /Smart full chapter/);
@@ -265,11 +268,16 @@ test('Telegram automation is multi-user, Vault-backed, chapter-aware, and server
   assert.match(worker, /telegram_store_user_connection/);
   assert.match(worker, /telegram_get_user_connection_secret/);
   assert.match(worker, /plansForRun/);
+  assert.match(worker, /gemini-3\.8-flash/);
+  assert.match(worker, /processGenerationQueue/);
+  assert.match(worker, /publishDuePosts/);
   assert.match(worker, /exact_hash/);
   assert.match(worker, /correct_option_ids/);
   assert.match(api, /requireUser\(req\)/);
   assert.match(api, /owner_id=eq/);
   assert.match(scheduler, /requireSchedulerSecret\(req\)/);
+  assert.match(scheduler, /processGenerationQueue\(3\)/);
+  assert.match(scheduler, /publishDuePosts\(20\)/);
   assert.match(baseMigration, /create extension if not exists pg_cron/);
   assert.match(baseMigration, /\* \* \* \* \*/);
   assert.match(publicMigration, /telegram_user_connections/);
