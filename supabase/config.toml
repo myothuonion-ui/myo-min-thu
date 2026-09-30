@@ -1,0 +1,6 @@
+[functions.telegram-automation]
+static_files = ["./functions/_shared/fonts/*"]
+
+[functions.telegram-scheduler]
+verify_jwt = false
+static_files = ["./functions/_shared/fonts/*"]

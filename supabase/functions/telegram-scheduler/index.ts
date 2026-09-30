@@ -7,7 +7,7 @@ import {
   processGenerationQueue,
   publishDuePosts,
   requireSchedulerSecret,
-  scheduledRunKey,
+  upcomingRuns,
   type ScheduleRecord,
 } from '../_shared/telegram-automation.ts';
 
@@ -19,24 +19,28 @@ Deno.serve(async (req: Request) => {
     const authError = await requireSchedulerSecret(req);
     if (authError) return authError;
 
-    const rows = await adminRest('telegram_schedules?select=*&enabled=eq.true&order=local_time.asc&limit=100');
-    const schedules = (Array.isArray(rows) ? rows : []) as ScheduleRecord[];
+    const schedules: ScheduleRecord[] = [];
+    for (let offset = 0; ; offset += 100) {
+      const rows = await adminRest(`telegram_schedules?select=*&enabled=eq.true&order=id.asc&limit=100&offset=${offset}`);
+      const page = (Array.isArray(rows) ? rows : []) as ScheduleRecord[];
+      schedules.push(...page);
+      if (page.length < 100) break;
+    }
     const now = new Date();
-    const due = schedules.map((schedule) => ({ schedule, runKey: scheduledRunKey(schedule, now) }))
-      .filter((item): item is { schedule: ScheduleRecord; runKey: string } => Boolean(item.runKey));
+    const due = schedules.flatMap((schedule) => upcomingRuns(schedule, now).map((slot) => ({ schedule, ...slot })));
 
     const results: Array<Record<string, unknown>> = [];
     for (const item of due) {
       try {
-        const run = await enqueueSchedule(item.schedule, 'schedule', item.runKey);
+        const run = await enqueueSchedule(item.schedule, 'schedule', item.runKey, item.startAt);
         results.push({ scheduleId: item.schedule.id, run: run || null, duplicateTick: !run });
       } catch (error: any) {
         results.push({ scheduleId: item.schedule.id, error: error?.message || 'Scheduled run failed.', run: error?.run || null });
       }
     }
 
-    const generation = await processGenerationQueue(3);
     const delivery = await publishDuePosts(20);
+    const generation = await processGenerationQueue(1);
     return json({ ok: true, checked: schedules.length, due: due.length, results, generation, delivery });
   } catch (error: any) {
     console.error('telegram-scheduler error', error);

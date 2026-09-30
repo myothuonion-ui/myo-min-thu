@@ -276,7 +276,7 @@ test('Telegram automation is multi-user, Vault-backed, chapter-aware, and server
   assert.match(api, /requireUser\(req\)/);
   assert.match(api, /owner_id=eq/);
   assert.match(scheduler, /requireSchedulerSecret\(req\)/);
-  assert.match(scheduler, /processGenerationQueue\(3\)/);
+  assert.match(scheduler, /processGenerationQueue\(1\)/);
   assert.match(scheduler, /publishDuePosts\(20\)/);
   assert.match(baseMigration, /create extension if not exists pg_cron/);
   assert.match(baseMigration, /\* \* \* \* \*/);

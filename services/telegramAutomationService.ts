@@ -18,6 +18,7 @@ export interface TelegramChapterPlan {
 }
 
 export type TelegramChapterStrategy = 'all' | 'sequential' | 'random';
+export type TelegramOutputMode = 'quiz' | 'template' | 'auto';
 
 export interface TelegramSchedule {
   id?: string;
@@ -31,8 +32,11 @@ export interface TelegramSchedule {
   daysOfWeek: number[];
   difficulty: 'easy' | 'medium' | 'hard' | 'mixed';
   captionStyle: 'mixed' | 'friendly' | 'exam' | 'challenge';
+  outputMode: TelegramOutputMode;
   chapterStrategy: TelegramChapterStrategy;
   chaptersPerRun: number;
+  rotationCursor?: number;
+  rotationQuestionOffset?: number;
   chapterPlans: TelegramChapterPlan[];
   lastRunAt?: string | null;
   lastRunStatus?: string | null;
@@ -47,6 +51,7 @@ export interface TelegramConnection {
   destination: string | null;
   channelTitle: string | null;
   geminiReady: boolean;
+  nvidiaReady: boolean;
   updatedAt?: string | null;
 }
 
@@ -68,12 +73,25 @@ export interface TelegramAutomationDashboard {
   configured: {
     telegram: boolean;
     gemini: boolean;
+    nvidia: boolean;
     ready: boolean;
   };
   destination: string | null;
   connection: TelegramConnection | null;
   schedules: TelegramSchedule[];
   recentRuns: TelegramScheduleRun[];
+  queuedPosts: Array<{
+    id: number;
+    runId: string;
+    chapter: number;
+    type: TelegramQuestionType;
+    status: string;
+    publishAt: string | null;
+    outputMode: 'quiz' | 'template';
+    questionText: string;
+    options: string[];
+    error: string | null;
+  }>;
 }
 
 export interface SaveTelegramConnectionInput {
@@ -81,6 +99,8 @@ export interface SaveTelegramConnectionInput {
   botToken: string;
   chatId: string;
   geminiApiKey: string;
+  nvidiaApiKey: string;
+  nvidiaModel: string;
 }
 
 const AUTOMATION_FUNCTION_URL = CONTENT_BANK_FUNCTION_URL.replace(/\/save-draft$/, '/telegram-automation');
@@ -117,8 +137,11 @@ export function createDefaultTelegramSchedule(): TelegramSchedule {
     daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
     difficulty: 'mixed',
     captionStyle: 'mixed',
+    outputMode: 'auto',
     chapterStrategy: 'sequential',
     chaptersPerRun: 2,
+    rotationCursor: 0,
+    rotationQuestionOffset: 0,
     chapterPlans: [createDefaultChapterPlan(1)],
   };
 }
@@ -174,4 +197,8 @@ export async function runTelegramScheduleNow(id: string): Promise<TelegramSchedu
 export async function sendTelegramTest(): Promise<string> {
   const data = await callAutomation<{ message: string }>('POST', { action: 'test_send' });
   return data.message;
+}
+
+export async function setTelegramPostDesign(id: number, outputMode: 'quiz' | 'template'): Promise<void> {
+  await callAutomation('POST', { action: 'set_item_output_mode', id, outputMode });
 }

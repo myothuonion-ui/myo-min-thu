@@ -1,3 +1,5 @@
+import { renderQuestionCardPng, renderQuestionCardSvg } from './telegram-card.ts';
+
 const SUPABASE_URL = (Deno.env.get('SUPABASE_URL') || '').replace(/\/$/, '');
 const LEGACY_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
 
@@ -39,18 +41,6 @@ function clampInt(value: unknown, min: number, max: number) {
   return Number.isInteger(number) ? Math.min(max, Math.max(min, number)) : min;
 }
 
-function decodeJwtPayload(token: string): Record<string, unknown> | null {
-  try {
-    const part = token.split('.')[1];
-    if (!part) return null;
-    const normalized = part.replace(/-/g, '+').replace(/_/g, '/');
-    const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
-    return JSON.parse(atob(padded));
-  } catch {
-    return null;
-  }
-}
-
 function adminHeaders(extra: Record<string, string> = {}) {
   const headers: Record<string, string> = {
     apikey: ADMIN_KEY,
@@ -73,11 +63,27 @@ export async function adminRest(path: string, init: RequestInit = {}) {
   try { return JSON.parse(raw); } catch { return raw; }
 }
 
+async function allProgressRows(path: string) {
+  const rows: any[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const page = await adminRest(`${path}&limit=1000&offset=${offset}`);
+    if (!Array.isArray(page)) break;
+    rows.push(...page);
+    if (page.length < 1000) break;
+  }
+  return rows;
+}
+
 export async function requireUser(req: Request): Promise<{ id: string; email: string } | Response> {
   const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-  const payload = decodeJwtPayload(token);
-  const id = cleanText(payload?.sub, 64).toLowerCase();
-  const email = cleanText(payload?.email, 320).toLowerCase();
+  if (!token || !SUPABASE_URL || !ADMIN_KEY) return json({ error: 'Sign in to your account first.' }, 401);
+  const response = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    headers: { apikey: ADMIN_KEY, Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) return json({ error: 'Your sign-in has expired. Sign in again.' }, 401);
+  const user = await response.json().catch(() => null);
+  const id = cleanText(user?.id, 64).toLowerCase();
+  const email = cleanText(user?.email, 320).toLowerCase();
   if (!/^[0-9a-f-]{36}$/i.test(id)) return json({ error: 'Sign in to your account first.' }, 401);
   return { id, email: email || id };
 }
@@ -114,9 +120,11 @@ export interface ScheduleRecord {
   days_of_week: number[];
   difficulty: 'easy' | 'medium' | 'hard' | 'mixed';
   caption_style: 'mixed' | 'friendly' | 'exam' | 'challenge';
+  output_mode: 'quiz' | 'template' | 'auto';
   chapter_strategy: 'all' | 'sequential' | 'random';
   chapters_per_run: number;
   rotation_cursor: number;
+  rotation_question_offset: number;
   chapter_plans: ChapterPlan[];
   last_run_at?: string | null;
   last_run_status?: string | null;
@@ -162,6 +170,11 @@ export function normalizeScheduleInput(input: any, owner: { id: string; email: s
     if (count < 1) throw new Error(`Chapter ${chapter} needs at least one question.`);
     return { chapter, mode, counts, totalCount, allowedTypes };
   });
+  const outputMode = ['quiz', 'template', 'auto'].includes(input?.outputMode) ? input.outputMode : 'quiz';
+  if (outputMode === 'template' && chapterPlans.some((plan) =>
+    plan.mode === 'fixed' ? plan.counts.listening > 0 : plan.allowedTypes.includes('listening'))) {
+    throw new Error('Listening needs an audio quiz. Choose Auto or Telegram quiz for schedules with listening questions.');
+  }
 
   const id = /^[0-9a-f-]{36}$/i.test(String(input?.id || '')) ? String(input.id) : undefined;
   return {
@@ -178,9 +191,11 @@ export function normalizeScheduleInput(input: any, owner: { id: string; email: s
     days_of_week: days,
     difficulty: ['easy', 'medium', 'hard', 'mixed'].includes(input?.difficulty) ? input.difficulty : 'mixed',
     caption_style: ['mixed', 'friendly', 'exam', 'challenge'].includes(input?.captionStyle) ? input.captionStyle : 'mixed',
+    output_mode: outputMode,
     chapter_strategy: ['all', 'sequential', 'random'].includes(input?.chapterStrategy) ? input.chapterStrategy : 'sequential',
     chapters_per_run: clampInt(input?.chaptersPerRun, 1, 60),
     rotation_cursor: clampInt(input?.rotationCursor, 0, 59),
+    rotation_question_offset: clampInt(input?.rotationQuestionOffset, 0, 10_000),
     chapter_plans: chapterPlans,
   };
 }
@@ -198,8 +213,11 @@ export function scheduleToClient(row: ScheduleRecord) {
     daysOfWeek: row.days_of_week || [],
     difficulty: row.difficulty,
     captionStyle: row.caption_style,
+    outputMode: row.output_mode || 'quiz',
     chapterStrategy: row.chapter_strategy || 'sequential',
     chaptersPerRun: Number(row.chapters_per_run || 1),
+    rotationCursor: Number(row.rotation_cursor || 0),
+    rotationQuestionOffset: Number(row.rotation_question_offset || 0),
     chapterPlans: row.chapter_plans || [],
     lastRunAt: row.last_run_at || null,
     lastRunStatus: row.last_run_status || null,
@@ -254,11 +272,35 @@ function formatLocalParts(date: Date, timezone: string) {
 }
 
 export function scheduledRunKey(schedule: ScheduleRecord, now = new Date()) {
-  const local = formatLocalParts(now, schedule.timezone);
   const expectedTimes = (Array.isArray(schedule.post_times) && schedule.post_times.length ? schedule.post_times : [schedule.local_time])
     .map((value) => String(value || '').slice(0, 5));
-  if (!schedule.enabled || !expectedTimes.includes(local.time) || !schedule.days_of_week.includes(local.day)) return null;
-  return `${local.date}T${local.time}@${schedule.timezone}`;
+  if (!schedule.enabled) return null;
+  // Cron may start a few minutes late. The unique (schedule_id, run_key)
+  // constraint makes repeated minute checks safe.
+  for (let delay = 0; delay <= 4; delay += 1) {
+    const local = formatLocalParts(new Date(now.getTime() - delay * 60_000), schedule.timezone);
+    if (expectedTimes.includes(local.time) && schedule.days_of_week.includes(local.day)) {
+      return `${local.date}T${local.time}@${schedule.timezone}`;
+    }
+  }
+  return null;
+}
+
+export function upcomingRuns(schedule: ScheduleRecord, now = new Date()) {
+  if (!schedule.enabled) return [];
+  const times = (Array.isArray(schedule.post_times) && schedule.post_times.length ? schedule.post_times : [schedule.local_time])
+    .map((value) => String(value || '').slice(0, 5));
+  const runs = new Map<string, Date>();
+  // Pre-generate up to one hour early so the first post can go out at its
+  // planned time. Four minutes of lookback tolerate a late cron tick.
+  for (let minutes = -4; minutes <= 60; minutes += 1) {
+    const start = new Date(Math.floor(now.getTime() / 60_000) * 60_000 + minutes * 60_000);
+    const local = formatLocalParts(start, schedule.timezone);
+    if (times.includes(local.time) && schedule.days_of_week.includes(local.day)) {
+      runs.set(`${local.date}T${local.time}@${schedule.timezone}`, start);
+    }
+  }
+  return [...runs].map(([runKey, startAt]) => ({ runKey, startAt: startAt.toISOString() }));
 }
 
 export interface ConnectionRecord {
@@ -268,6 +310,7 @@ export interface ConnectionRecord {
   destination_label?: string | null;
   channel_title?: string | null;
   gemini_ready: boolean;
+  nvidia_ready: boolean;
   updated_at?: string | null;
 }
 
@@ -275,13 +318,16 @@ export interface AutomationConfiguration {
   telegramToken: string;
   telegramChatId: string;
   geminiKey: string;
+  nvidiaKey: string;
+  nvidiaModel: string;
   telegram: boolean;
   gemini: boolean;
+  nvidia: boolean;
   ready: boolean;
 }
 
 export async function getUserConnection(ownerId: string): Promise<ConnectionRecord | null> {
-  const rows = await adminRest(`telegram_user_connections?select=owner_id,name,bot_username,destination_label,channel_title,gemini_ready,updated_at&owner_id=eq.${ownerId}&limit=1`);
+  const rows = await adminRest(`telegram_user_connections?select=owner_id,name,bot_username,destination_label,channel_title,gemini_ready,nvidia_ready,updated_at&owner_id=eq.${ownerId}&limit=1`);
   return Array.isArray(rows) ? rows[0] || null : null;
 }
 
@@ -304,13 +350,18 @@ export async function automationConfiguration(ownerId: string): Promise<Automati
   const telegramToken = cleanText(secret?.telegramToken, 256);
   const telegramChatId = cleanText(secret?.telegramChatId, 128);
   const geminiKey = cleanText(secret?.geminiKey, 256);
+  const nvidiaKey = cleanText(secret?.nvidiaKey, 256);
+  const nvidiaModel = cleanText(secret?.nvidiaModel, 128) || 'google/gemma-4-31b-it';
   return {
     telegramToken,
     telegramChatId,
     geminiKey,
+    nvidiaKey,
+    nvidiaModel,
     telegram: Boolean(telegramToken && telegramChatId),
     gemini: Boolean(geminiKey),
-    ready: Boolean(telegramToken && telegramChatId && geminiKey),
+    nvidia: Boolean(nvidiaKey),
+    ready: Boolean(telegramToken && telegramChatId && geminiKey && nvidiaKey),
   };
 }
 
@@ -329,6 +380,8 @@ export async function saveUserAutomationConnection(ownerId: string, input: any) 
   const telegramToken = cleanText(input?.botToken, 256) || existing.telegramToken;
   const telegramChatId = cleanText(input?.chatId, 128) || existing.telegramChatId;
   const geminiKey = cleanText(input?.geminiApiKey, 256) || existing.geminiKey;
+  const nvidiaKey = cleanText(input?.nvidiaApiKey, 256) || existing.nvidiaKey;
+  const nvidiaModel = cleanText(input?.nvidiaModel, 128) || existing.nvidiaModel;
   const name = cleanText(input?.name || 'My EPS Channel', 60) || 'My EPS Channel';
 
   if (!/^\d{5,15}:[A-Za-z0-9_-]{20,}$/.test(telegramToken)) throw new Error('Enter a valid Telegram Bot Token from BotFather.');
@@ -336,6 +389,7 @@ export async function saveUserAutomationConnection(ownerId: string, input: any) 
     throw new Error('Enter a channel @username or numeric channel ID such as -100….');
   }
   if (geminiKey.length < 20) throw new Error('Save a valid Gemini API key in API Keys settings first.');
+  if (nvidiaKey.length < 20 || !/^[\w./-]{3,128}$/.test(nvidiaModel)) throw new Error('Save a valid NVIDIA API key and model in API Keys settings first.');
 
   const bot = await telegramApi('getMe', telegramToken, {});
   const chat = await telegramApi('getChat', telegramToken, { chat_id: telegramChatId });
@@ -345,6 +399,8 @@ export async function saveUserAutomationConnection(ownerId: string, input: any) 
     throw new Error('Add this bot as a Channel administrator with permission to post messages, then connect again.');
   }
   await validateGeminiKey(geminiKey);
+  const nvidiaCheck = await callNvidiaJson('Return exactly this JSON object: {"ok":true}', { ...existing, nvidiaKey, nvidiaModel });
+  if (nvidiaCheck?.ok !== true) throw new Error('NVIDIA reviewer model did not return the expected JSON response.');
   await telegramApi('sendMessage', telegramToken, {
     chat_id: telegramChatId,
     text: '✅ MT EPS TOPIK Telegram automation is connected.',
@@ -354,12 +410,15 @@ export async function saveUserAutomationConnection(ownerId: string, input: any) 
     method: 'POST',
     body: JSON.stringify({
       p_owner_id: ownerId,
-      p_secret_payload: JSON.stringify({ version: 1, telegramToken, telegramChatId, geminiKey }),
+      p_secret_payload: JSON.stringify({ version: 2, telegramToken, telegramChatId, geminiKey, nvidiaKey, nvidiaModel }),
       p_name: name,
       p_bot_username: bot?.username ? `@${cleanText(bot.username, 64)}` : null,
       p_destination_label: safeDestination(telegramChatId),
       p_channel_title: cleanText(chat?.title || chat?.username || '', 160) || null,
     }),
+  });
+  await adminRest(`telegram_user_connections?owner_id=eq.${ownerId}`, {
+    method: 'PATCH', body: JSON.stringify({ nvidia_ready: true }),
   });
   return getUserConnection(ownerId);
 }
@@ -446,7 +505,7 @@ function extractGeminiText(payload: any) {
   return (payload?.candidates?.[0]?.content?.parts || []).map((part: any) => part?.text || '').join('').trim();
 }
 
-async function callGeminiJson(prompt: string, apiKey: string) {
+async function callGeminiJson(prompt: string, apiKey: string, image?: Uint8Array) {
   const configured = cleanText(Deno.env.get('GEMINI_MODEL'), 120);
   const models = [...new Set([configured, 'gemini-3.8-flash', 'gemini-3.5-flash'].filter(Boolean))];
   let lastError = '';
@@ -454,10 +513,14 @@ async function callGeminiJson(prompt: string, apiKey: string) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST',
+        signal: AbortSignal.timeout(25_000),
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.45, responseMimeType: 'application/json' },
+          contents: [{ role: 'user', parts: [
+            { text: prompt },
+            ...(image ? [{ inlineData: { mimeType: 'image/png', data: btoa(Array.from(image, (byte) => String.fromCharCode(byte)).join('')) } }] : []),
+          ] }],
+          generationConfig: { temperature: image ? 0.1 : 0.45, responseMimeType: 'application/json' },
         }),
       });
       const payload = await response.json().catch(() => ({}));
@@ -473,6 +536,28 @@ async function callGeminiJson(prompt: string, apiKey: string) {
     }
   }
   throw new Error(lastError || 'Gemini did not return a response.');
+}
+
+async function callNvidiaJson(prompt: string, config: AutomationConfiguration) {
+  const response = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+    method: 'POST',
+    signal: AbortSignal.timeout(35_000),
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.nvidiaKey}` },
+    body: JSON.stringify({
+      model: config.nvidiaModel,
+      temperature: 0.1,
+      max_tokens: 4096,
+      messages: [
+        { role: 'system', content: 'You independently review EPS-TOPIK questions. Return one valid JSON object only. Never assume the provided correct answer is correct.' },
+        { role: 'user', content: prompt },
+      ],
+    }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(cleanText(payload?.error?.message || `NVIDIA review failed (${response.status})`, 500));
+  const content = payload?.choices?.[0]?.message?.content;
+  if (typeof content !== 'string' || !content.trim()) throw new Error('NVIDIA reviewer returned no text.');
+  return parseJson(content);
 }
 
 function parseJson(text: string) {
@@ -495,8 +580,9 @@ function normalizeGeneratedQuestion(raw: any): GeneratedQuestion | null {
     correctOption = match?.id || 0;
   }
   if (!correctOption) return null;
+  if (answerText && answerText !== options[correctOption - 1].text) return null;
   const questionText = cleanText(raw?.question_text ?? raw?.question, 300);
-  if (!questionText) return null;
+  if (!questionText || !cleanText(raw?.explanation_mm ?? raw?.explanation)) return null;
   return {
     type: normalizedType,
     title: cleanText(raw?.title || `${normalizedType} practice`, 160),
@@ -512,20 +598,41 @@ function normalizeGeneratedQuestion(raw: any): GeneratedQuestion | null {
   };
 }
 
-async function generateChapterQuestions(schedule: ScheduleRecord, plan: ChapterPlan, apiKey: string) {
+async function reviewQuestions(items: GeneratedQuestion[], source: string, config: AutomationConfiguration) {
+  const accepted: GeneratedQuestion[] = [];
+  for (let start = 0; start < items.length; start += 8) {
+    const group = items.slice(start, start + 8);
+    const material = JSON.stringify(group.map((question, index) => ({ index, ...question })));
+    const context = source;
+    const report = await callNvidiaJson(`Check every question against the chapter source. Check Korean and Myanmar spelling, single correct choice, distractor quality, and explanation. Return {"reviews":[{"index":0,"approved":true,"issues":[]}]} with one review for every index. If unsure, reject.\nSOURCE:\n${context}\nQUESTIONS:\n${material}`, config);
+    if (!Array.isArray(report?.reviews) || report.reviews.length !== group.length) throw new Error('NVIDIA review is incomplete; questions will not be published.');
+    const finalText = await callGeminiJson(`You are the FINAL independent EPS-TOPIK QA reviewer. Verify the original source, Korean and Myanmar spelling, all four options, the answer and explanations. Check the NVIDIA report; any unresolved issue must remain rejected. Return ONLY {"reviews":[{"index":0,"approved":true,"issues":[]}]} covering each index. Do not rewrite or silently fix questions.\nSOURCE:\n${context}\nQUESTIONS:\n${material}\nNVIDIA REPORT:\n${JSON.stringify(report)}`, config.geminiKey);
+    const final = parseJson(finalText);
+    if (!Array.isArray(final?.reviews) || final.reviews.length !== group.length) throw new Error('Gemini final review is incomplete; questions will not be published.');
+    for (let index = 0; index < group.length; index += 1) {
+      const first = report.reviews.find((review: any) => review?.index === index);
+      const last = final.reviews.find((review: any) => review?.index === index);
+      if (first?.approved === true && last?.approved === true && Array.isArray(first.issues) && !first.issues.length && Array.isArray(last.issues) && !last.issues.length) accepted.push(group[index]);
+    }
+  }
+  return accepted;
+}
+
+async function generateChapterQuestions(schedule: ScheduleRecord, plan: ChapterPlan, config: AutomationConfiguration) {
   const context = await chapterContext(plan.chapter);
-  const rawText = await callGeminiJson(generationPrompt(schedule, plan, context.source), apiKey);
+  const rawText = await callGeminiJson(generationPrompt(schedule, plan, context.source), config.geminiKey);
   const parsed = parseJson(rawText);
   const candidates = Array.isArray(parsed) ? parsed : parsed?.questions;
   if (!Array.isArray(candidates)) throw new Error(`Chapter ${plan.chapter} returned no question array.`);
   const normalized = candidates.map(normalizeGeneratedQuestion).filter((item: GeneratedQuestion | null): item is GeneratedQuestion => Boolean(item));
-  if (plan.mode === 'smart') return normalized.filter((item) => plan.allowedTypes.includes(item.type)).slice(0, plan.totalCount);
+  if (plan.mode === 'smart') return reviewQuestions(normalized.filter((item) => plan.allowedTypes.includes(item.type)).slice(0, plan.totalCount), context.source, config);
   const used = emptyCounts();
-  return normalized.filter((item) => {
+  const selected = normalized.filter((item) => {
     if (used[item.type] >= plan.counts[item.type]) return false;
     used[item.type] += 1;
     return true;
   });
+  return reviewQuestions(selected, context.source, config);
 }
 
 async function sha256(value: string) {
@@ -552,7 +659,7 @@ async function saveQuestion(
   chapter: number,
   item: GeneratedQuestion,
   exactHash: string,
-  delivery?: { sequenceNumber: number; publishAt: string },
+  delivery?: { sequenceNumber: number; publishAt: string; outputMode: 'quiz' | 'template'; mediaPath: string | null },
 ) {
   const questionRows = await adminRest('questions', {
     method: 'POST',
@@ -611,6 +718,8 @@ async function saveQuestion(
         status: delivery ? 'queued' : 'generated',
         sequence_number: delivery?.sequenceNumber || null,
         publish_at: delivery?.publishAt || null,
+        output_mode: delivery?.outputMode || null,
+        media_path: delivery?.mediaPath || null,
       }),
     }),
   ]);
@@ -651,10 +760,6 @@ function captionFor(type: QuestionType, chapter: number, index: number, style: s
   return `${choices[(chapter * 7 + index) % choices.length]} · Chapter ${chapter}`;
 }
 
-function escapeHtml(value: string) {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-
 async function telegramApi(method: string, token: string, payload: Record<string, unknown> | FormData) {
   const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: 'POST',
@@ -692,6 +797,7 @@ async function generateListeningWav(transcript: string, apiKey: string) {
   const model = Deno.env.get('GEMINI_TTS_MODEL') || 'gemini-3.1-flash-tts-preview';
   const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
+    signal: AbortSignal.timeout(35_000),
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: `Read this Korean EPS-TOPIK listening script clearly at a natural exam pace. Do not add any words.\n\n${transcript}` }] }],
@@ -710,35 +816,99 @@ async function generateListeningWav(transcript: string, apiKey: string) {
   return pcmToWav(pcm);
 }
 
-async function publishQuestion(chapter: number, item: GeneratedQuestion, index: number, style: string, config: AutomationConfiguration) {
-  const caption = captionFor(item.type, chapter, index, style);
-  if (item.type === 'listening' && item.transcript_kr) {
-    try {
-      const wav = await generateListeningWav(item.transcript_kr, config.geminiKey);
-      const form = new FormData();
-      form.append('chat_id', config.telegramChatId);
-      form.append('caption', caption);
-      form.append('document', new Blob([wav], { type: 'audio/wav' }), `chapter-${chapter}-listening.wav`);
-      await telegramApi('sendDocument', config.telegramToken, form);
-    } catch (error) {
-      await telegramApi('sendMessage', config.telegramToken, {
-        chat_id: config.telegramChatId,
-        parse_mode: 'HTML',
-        text: `<b>${escapeHtml(caption)}</b>\n\n🎧 ${escapeHtml(item.transcript_kr)}`.slice(0, 4000),
-      });
-    }
-  } else if (item.passage) {
-    await telegramApi('sendMessage', config.telegramToken, {
-      chat_id: config.telegramChatId,
-      parse_mode: 'HTML',
-      text: `<b>${escapeHtml(caption)}</b>\n\n${escapeHtml(item.passage)}`.slice(0, 4000),
-    });
+export function chooseOutputMode(configured: ScheduleRecord['output_mode'], type: QuestionType, sequence: number, item?: GeneratedQuestion): 'quiz' | 'template' {
+  if (configured === 'quiz' || configured === 'template') return configured;
+  // Reading uses the card to show its passage; listening always needs audio.
+  const mode = type === 'reading' || (type === 'vocab' && sequence % 2 === 0) ? 'template' : 'quiz';
+  if (mode === 'template' && item) {
+    try { renderQuestionCardSvg(1, item, sequence); } catch { return 'quiz'; }
   }
-  const pollHeading = item.passage || item.type === 'listening' ? item.question_text : `${caption}\n\n${item.question_text}`;
+  return mode;
+}
+
+const MEDIA_BUCKET = 'telegram-automation-media';
+
+async function storePreparedMedia(ownerId: string, runId: string, bytes: Uint8Array, mime: string) {
+  const path = `${ownerId}/${runId}/${crypto.randomUUID()}.${mime === 'image/png' ? 'png' : 'wav'}`;
+  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/${MEDIA_BUCKET}/${path}`, {
+    method: 'POST', headers: adminHeaders({ 'Content-Type': mime }), body: bytes,
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new Error(`Could not save prepared media (${response.status}).`);
+  return path;
+}
+
+async function readPreparedMedia(path: string, ownerId: string) {
+  if (!path.startsWith(`${ownerId}/`) || !/^[0-9a-f/-]+\.(png|wav)$/.test(path)) throw new Error('Invalid prepared media path.');
+  const response = await fetch(`${SUPABASE_URL}/storage/v1/object/authenticated/${MEDIA_BUCKET}/${path}`, {
+    headers: adminHeaders(), signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new Error('Prepared media is unavailable. Generate a new run.');
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+export async function deletePreparedMedia(path: string | null) {
+  if (!path || !/^[0-9a-f/-]+\.(png|wav)$/.test(path)) return;
+  await fetch(`${SUPABASE_URL}/storage/v1/object/${MEDIA_BUCKET}`, {
+    method: 'DELETE', headers: adminHeaders(), body: JSON.stringify({ prefixes: [path] }),
+    signal: AbortSignal.timeout(20_000),
+  }).catch(() => null);
+}
+
+// Rendering, visual QA and TTS finish before an item becomes deliverable.
+export async function prepareQuestionDelivery(schedule: ScheduleRecord, runId: string, chapter: number, item: GeneratedQuestion, index: number, config: AutomationConfiguration, forcedMode?: 'quiz' | 'template') {
+  const outputMode = forcedMode || chooseOutputMode(schedule.output_mode || 'quiz', item.type, index, item);
+  if (outputMode === 'template') {
+    if (item.type === 'listening') throw new Error('Listening requires audio; select the Telegram quiz design for this question.');
+    const png = await renderQuestionCardPng(chapter, item, index);
+    const visual = parseJson(await callGeminiJson(`Review this rendered EPS-TOPIK question card. Check Korean and Myanmar text is legible, the question and all four choices match this exact JSON, and no text is clipped. Return JSON only: {"approved":true,"issues":[]}. Reject if you cannot read or verify all four choices. QUESTION: ${JSON.stringify(item)}`, config.geminiKey, png));
+    if (visual?.approved !== true || !Array.isArray(visual.issues) || visual.issues.length) throw new Error('Gemini rejected the rendered card layout. It was not sent.');
+    return { outputMode, mediaPath: await storePreparedMedia(schedule.owner_id, runId, png, 'image/png') };
+  }
+  const description = `${captionFor(item.type, chapter, index, schedule.caption_style)}${item.passage ? `\n\n${item.passage}` : ''}`;
+  if (description.length > 1024) throw new Error('Passage exceeds the Telegram quiz description length.');
+  if (item.type === 'listening') {
+    if (!item.transcript_kr) throw new Error('Listening questions require a Korean audio transcript.');
+    const wav = await generateListeningWav(item.transcript_kr, config.geminiKey);
+    return { outputMode, mediaPath: await storePreparedMedia(schedule.owner_id, runId, wav, 'audio/wav') };
+  }
+  return { outputMode, mediaPath: null };
+}
+
+async function publishQuestion(chapter: number, item: GeneratedQuestion, index: number, style: string, outputMode: 'quiz' | 'template', config: AutomationConfiguration, ownerId: string, mediaPath: string | null) {
+  const caption = captionFor(item.type, chapter, index, style);
+  if (outputMode === 'template') {
+    if (!mediaPath) throw new Error('The card has not passed visual QA. Generate a new run.');
+    const png = await readPreparedMedia(mediaPath, ownerId);
+    const form = new FormData();
+    form.append('chat_id', config.telegramChatId);
+    const answer = `အဖြေမှန်: ${item.correct_option}. ${item.correct_answer}`;
+    const explanation = item.explanation_mm.slice(0, Math.max(0, 1000 - caption.length - answer.length));
+    const escapeHtml = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    form.append('caption', `${escapeHtml(caption)}\n\n<tg-spoiler>${escapeHtml(`${answer}\n${explanation}`)}</tg-spoiler>`);
+    form.append('parse_mode', 'HTML');
+    form.append('photo', new Blob([png], { type: 'image/png' }), `eps-chapter-${chapter}-q${index}.png`);
+    const photo = await telegramApi('sendPhoto', config.telegramToken, form);
+    return String(photo?.message_id || '');
+  }
+  if (item.type === 'listening') {
+    // Audio is an essential part of a listening question. Never leak the
+    // transcript in a fallback post when TTS fails.
+    if (!mediaPath) throw new Error('Listening audio has not been prepared. Generate a new run.');
+    const wav = await readPreparedMedia(mediaPath, ownerId);
+    const form = new FormData();
+    form.append('chat_id', config.telegramChatId);
+    form.append('caption', caption);
+    form.append('document', new Blob([wav], { type: 'audio/wav' }), `chapter-${chapter}-listening.wav`);
+    await telegramApi('sendDocument', config.telegramToken, form);
+  }
+  const description = `${caption}${item.passage ? `\n\n${item.passage}` : ''}`;
+  if (description.length > 1024) throw new Error('Passage exceeds the Telegram quiz description length.');
   const message = await telegramApi('sendPoll', config.telegramToken, {
     chat_id: config.telegramChatId,
-    question: cleanText(pollHeading, 300),
-    options: item.options.map((option) => option.text),
+    question: cleanText(item.question_text, 300),
+    description,
+    options: item.options.map((option) => ({ text: option.text })),
     type: 'quiz',
     correct_option_ids: [item.correct_option - 1],
     explanation: cleanText(item.explanation_mm || `အဖြေမှန်: ${item.correct_answer}`, 200),
@@ -787,7 +957,20 @@ function trimPlan(plan: ChapterPlan, remaining: number): ChapterPlan | null {
     : null;
 }
 
-function plansForRun(schedule: ScheduleRecord) {
+function skipPlan(plan: ChapterPlan, skipped: number): ChapterPlan {
+  if (skipped < 1) return plan;
+  if (plan.mode === 'smart') return { ...plan, totalCount: Math.max(0, plan.totalCount - skipped) };
+  const counts = { ...plan.counts };
+  let left = skipped;
+  for (const type of QUESTION_TYPES) {
+    const take = Math.min(counts[type], left);
+    counts[type] -= take;
+    left -= take;
+  }
+  return { ...plan, counts };
+}
+
+export function plansForRun(schedule: ScheduleRecord) {
   const plans = [...schedule.chapter_plans].sort((a, b) => a.chapter - b.chapter);
   let selected: ChapterPlan[];
   if (schedule.chapter_strategy === 'all' || plans.length <= 1) selected = plans;
@@ -811,8 +994,12 @@ function plansForRun(schedule: ScheduleRecord) {
   const limit = schedule.max_posts_per_run == null ? Number.POSITIVE_INFINITY : Math.max(1, Number(schedule.max_posts_per_run));
   let remaining = limit;
   const limited: ChapterPlan[] = [];
-  for (const plan of selected) {
-    const next = trimPlan(plan, remaining);
+  for (const [index, plan] of selected.entries()) {
+    const available = schedule.chapter_strategy === 'sequential' && index === 0
+      ? skipPlan(plan, Number(schedule.rotation_question_offset || 0))
+      : plan;
+    if (questionCount(available) < 1) throw new Error('The saved chapter cursor is out of range. Re-save this schedule.');
+    const next = trimPlan(available, remaining);
     if (!next) break;
     limited.push(next);
     remaining -= questionCount(next);
@@ -821,11 +1008,36 @@ function plansForRun(schedule: ScheduleRecord) {
   return limited;
 }
 
-async function createRun(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string, total: number) {
+export function advanceRotation(schedule: ScheduleRecord, selectedPlans: ChapterPlan[]) {
+  const ordered = [...schedule.chapter_plans].sort((a, b) => a.chapter - b.chapter);
+  let cursor = Number(schedule.rotation_cursor || 0) % ordered.length;
+  let offset = Number(schedule.rotation_question_offset || 0);
+  for (const plan of selectedPlans) {
+    const available = questionCount(skipPlan(ordered[cursor], offset));
+    const consumed = questionCount(plan);
+    if (consumed < available) { offset += consumed; break; }
+    cursor = (cursor + 1) % ordered.length;
+    offset = 0;
+  }
+  return { cursor, offset };
+}
+
+export function generationChunks(plans: ChapterPlan[], size = 2) {
+  const chunks: ChapterPlan[] = [];
+  for (const plan of plans) {
+    for (let offset = 0; offset < questionCount(plan); offset += size) {
+      const chunk = trimPlan(skipPlan(plan, offset), size);
+      if (chunk) chunks.push(chunk);
+    }
+  }
+  return chunks;
+}
+
+async function createRun(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string, total: number, startAt: string) {
   const rows = await adminRest('telegram_schedule_runs?on_conflict=schedule_id,run_key', {
     method: 'POST',
     headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
-    body: JSON.stringify({ schedule_id: schedule.id, run_key: runKey, trigger, requested_count: total }),
+    body: JSON.stringify({ schedule_id: schedule.id, run_key: runKey, trigger, requested_count: total, scheduled_start_at: startAt }),
   });
   return Array.isArray(rows) ? rows[0] || null : null;
 }
@@ -835,10 +1047,10 @@ async function getRun(runId: string) {
   return Array.isArray(rows) ? rows[0] || null : null;
 }
 
-export async function enqueueSchedule(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string) {
+export async function enqueueSchedule(schedule: ScheduleRecord, trigger: 'schedule' | 'manual', runKey: string, startAt = new Date().toISOString()) {
   const selectedPlans = plansForRun(schedule);
   const total = requestedCount(schedule, selectedPlans);
-  const run = await createRun(schedule, trigger, runKey, total);
+  const run = await createRun(schedule, trigger, runKey, total, startAt);
   if (!run) return null;
 
   const startedAt = new Date().toISOString();
@@ -858,7 +1070,7 @@ export async function enqueueSchedule(schedule: ScheduleRecord, trigger: 'schedu
   });
   const jobId = Array.isArray(jobRows) ? String(jobRows[0]?.id || '') : '';
   let sequenceStart = 1;
-  const tasks = selectedPlans.map((plan, position) => {
+  const tasks = generationChunks(selectedPlans, schedule.output_mode === 'quiz' ? 2 : 1).map((plan, position) => {
     const expectedCount = questionCount(plan);
     const task = {
       run_id: run.id,
@@ -873,6 +1085,14 @@ export async function enqueueSchedule(schedule: ScheduleRecord, trigger: 'schedu
     return task;
   });
   await adminRest('telegram_generation_tasks', { method: 'POST', body: JSON.stringify(tasks) });
+  if (schedule.chapter_strategy === 'sequential') {
+    const { cursor, offset } = advanceRotation(schedule, selectedPlans);
+    await adminRest(`telegram_schedules?id=eq.${schedule.id}`, {
+      method: 'PATCH', body: JSON.stringify({ rotation_cursor: cursor, rotation_question_offset: offset }),
+    });
+    schedule.rotation_cursor = cursor;
+    schedule.rotation_question_offset = offset;
+  }
   const updated = await updateRun(run.id, { status: 'running', started_at: startedAt, generation_job_id: jobId || null });
   await adminRest(`telegram_schedules?id=eq.${schedule.id}`, {
     method: 'PATCH', body: JSON.stringify({ last_run_at: startedAt, last_run_status: 'running' }),
@@ -883,8 +1103,8 @@ export async function enqueueSchedule(schedule: ScheduleRecord, trigger: 'schedu
 async function refreshRunProgress(runId: string) {
   const [run, tasks, items] = await Promise.all([
     getRun(runId),
-    adminRest(`telegram_generation_tasks?select=status,generated_count,duplicate_count,failed_count,error&run_id=eq.${runId}`),
-    adminRest(`telegram_run_items?select=status&run_id=eq.${runId}`),
+    allProgressRows(`telegram_generation_tasks?select=status,generated_count,duplicate_count,failed_count,error&run_id=eq.${runId}&order=id.asc`),
+    allProgressRows(`telegram_run_items?select=status&run_id=eq.${runId}&order=id.asc`),
   ]);
   if (!run) return null;
   const taskRows = Array.isArray(tasks) ? tasks : [];
@@ -895,7 +1115,7 @@ async function refreshRunProgress(runId: string) {
   const published = itemRows.filter((item: any) => item.status === 'published').length;
   const deliveryFailures = itemRows.filter((item: any) => item.status === 'failed').length;
   const generating = taskRows.some((task: any) => task.status === 'queued' || task.status === 'running');
-  const waiting = itemRows.some((item: any) => item.status === 'queued' || item.status === 'generated');
+  const waiting = itemRows.some((item: any) => item.status === 'queued' || item.status === 'generated' || item.status === 'sending');
   const failed = generationFailures + deliveryFailures;
   let status = generating ? 'running' : waiting ? 'queued' : published > 0 && failed === 0 && duplicates === 0 && published === Number(run.requested_count || 0)
     ? 'completed' : published > 0 ? 'partial' : 'failed';
@@ -929,15 +1149,24 @@ async function refreshRunProgress(runId: string) {
 
 export async function processGenerationQueue(maxTasks = 3, onlyRunId?: string) {
   const runFilter = onlyRunId ? `&run_id=eq.${onlyRunId}` : '';
+  const stale = encodeURIComponent(new Date(Date.now() - 30 * 60_000).toISOString());
+  const stranded = await adminRest(`telegram_generation_tasks?select=id,run_id,expected_count&status=eq.running&started_at=lt.${stale}${runFilter}&limit=100`);
+  for (const task of Array.isArray(stranded) ? stranded : []) {
+    await adminRest(`telegram_generation_tasks?id=eq.${task.id}&status=eq.running`, {
+      method: 'PATCH', body: JSON.stringify({ status: 'failed', failed_count: task.expected_count, error: 'Generation timed out. Review this run before retrying.', completed_at: new Date().toISOString() }),
+    });
+    await refreshRunProgress(task.run_id);
+  }
   const rows = await adminRest(`telegram_generation_tasks?select=*&status=eq.queued${runFilter}&order=created_at.asc,position.asc&limit=${Math.max(1, maxTasks)}`);
   const tasks = Array.isArray(rows) ? rows : [];
   const touched = new Set<string>();
   for (const task of tasks) {
-    touched.add(task.run_id);
     const startedAt = new Date().toISOString();
-    await adminRest(`telegram_generation_tasks?id=eq.${task.id}&status=eq.queued`, {
-      method: 'PATCH', body: JSON.stringify({ status: 'running', attempts: Number(task.attempts || 0) + 1, started_at: startedAt }),
+    const claimed = await adminRest(`telegram_generation_tasks?id=eq.${task.id}&status=eq.queued`, {
+      method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ status: 'running', attempts: Number(task.attempts || 0) + 1, started_at: startedAt }),
     });
+    if (!Array.isArray(claimed) || !claimed.length) continue;
+    touched.add(task.run_id);
     let generated = 0;
     let duplicates = 0;
     let failed = 0;
@@ -950,9 +1179,9 @@ export async function processGenerationQueue(maxTasks = 3, onlyRunId?: string) {
       const schedule = Array.isArray(scheduleRows) ? scheduleRows[0] as ScheduleRecord : null;
       if (!schedule || !run) throw new Error('Queued schedule or run no longer exists.');
       const config = await automationConfiguration(schedule.owner_id);
-      if (!config.ready) throw new Error('Connect your Telegram bot and save your Gemini API key before running this schedule.');
+      if (!config.ready) throw new Error('Connect your Telegram bot and save both Gemini and NVIDIA API keys before running this schedule.');
       const plan = task.plan as ChapterPlan;
-      const questions = await generateChapterQuestions(schedule, plan, config.geminiKey);
+      const questions = await generateChapterQuestions(schedule, plan, config);
       generated = questions.length;
       failed += Math.max(0, Number(task.expected_count || 0) - questions.length);
       for (let index = 0; index < questions.length; index += 1) {
@@ -976,8 +1205,11 @@ export async function processGenerationQueue(maxTasks = 3, onlyRunId?: string) {
             }).catch(() => null);
             continue;
           }
-          const publishAt = new Date(new Date(run.created_at).getTime() + (sequenceNumber - 1) * Number(schedule.post_interval_minutes || 0) * 60_000).toISOString();
-          await saveQuestion(schedule, task.run_id, String(run.generation_job_id || ''), task.chapter_number, item, exactHash, { sequenceNumber, publishAt });
+          const publishAt = new Date(new Date(run.scheduled_start_at || run.created_at).getTime() + (sequenceNumber - 1) * Number(schedule.post_interval_minutes || 0) * 60_000).toISOString();
+          const prepared = await prepareQuestionDelivery(schedule, task.run_id, task.chapter_number, item, sequenceNumber, config);
+          try {
+            await saveQuestion(schedule, task.run_id, String(run.generation_job_id || ''), task.chapter_number, item, exactHash, { sequenceNumber, publishAt, ...prepared });
+          } catch (error) { await deletePreparedMedia(prepared.mediaPath); throw error; }
         } catch (error: any) {
           failed += 1;
           errors.push(cleanText(error?.message || error, 500));
@@ -1002,14 +1234,42 @@ export async function processGenerationQueue(maxTasks = 3, onlyRunId?: string) {
 
 export async function publishDuePosts(maxItems = 20, onlyRunId?: string) {
   const runFilter = onlyRunId ? `&run_id=eq.${onlyRunId}` : '';
+  const stale = encodeURIComponent(new Date(Date.now() - 15 * 60_000).toISOString());
+  const uncertain = await adminRest(`telegram_run_items?select=id,run_id&status=eq.sending&delivery_claimed_at=lt.${stale}${runFilter}&limit=100`);
+  for (const item of Array.isArray(uncertain) ? uncertain : []) {
+    await adminRest(`telegram_run_items?id=eq.${item.id}&status=eq.sending`, {
+      method: 'PATCH', body: JSON.stringify({ status: 'failed', error: 'Delivery outcome unknown. Check the channel before retrying manually.' }),
+    });
+  }
   const now = encodeURIComponent(new Date().toISOString());
   const rows = await adminRest(`telegram_run_items?select=*&status=eq.queued&publish_at=lte.${now}${runFilter}&order=publish_at.asc,id.asc&limit=${Math.max(1, maxItems)}`);
   const items = Array.isArray(rows) ? rows : [];
-  const touched = new Set<string>();
+  const touched = new Set<string>((Array.isArray(uncertain) ? uncertain : []).map((item: any) => item.run_id));
   for (const queued of items) {
-    touched.add(queued.run_id);
     let messageId = '';
     try {
+      const earlierTasks = await adminRest(`telegram_generation_tasks?select=status,failed_count&run_id=eq.${queued.run_id}&sequence_start=lt.${queued.sequence_number}&or=(status.in.(queued,running,failed),failed_count.gt.0)&limit=1`);
+      const earlierTask = Array.isArray(earlierTasks) ? earlierTasks[0] : null;
+      if (earlierTask && (earlierTask.status === 'failed' || Number(earlierTask.failed_count) > 0)) {
+        await adminRest(`telegram_run_items?id=eq.${queued.id}&status=eq.queued`, { method: 'PATCH', body: JSON.stringify({ status: 'failed', error: 'An earlier generation task failed; posting order was stopped.' }) });
+        touched.add(queued.run_id);
+        continue;
+      }
+      if (earlierTask) continue;
+      const priorRows = await adminRest(`telegram_run_items?select=status&run_id=eq.${queued.run_id}&sequence_number=lt.${queued.sequence_number}&status=in.(queued,sending,failed)&limit=1`);
+      const prior = Array.isArray(priorRows) ? priorRows[0] : null;
+      if (prior?.status === 'failed') {
+        await adminRest(`telegram_run_items?id=eq.${queued.id}&status=eq.queued`, { method: 'PATCH', body: JSON.stringify({ status: 'failed', error: 'An earlier question failed; posting order was stopped.' }) });
+        touched.add(queued.run_id);
+        continue;
+      }
+      if (prior) continue;
+      const claimed = await adminRest(`telegram_run_items?id=eq.${queued.id}&status=eq.queued`, {
+        method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ status: 'sending', delivery_claimed_at: new Date().toISOString() }),
+      });
+      if (!Array.isArray(claimed) || !claimed.length) continue;
+      const currentItem = claimed[0];
+      touched.add(queued.run_id);
       const run = await getRun(queued.run_id);
       if (!run) throw new Error('Queued run no longer exists.');
       const [scheduleRows, questionRows] = await Promise.all([
@@ -1021,15 +1281,20 @@ export async function publishDuePosts(maxItems = 20, onlyRunId?: string) {
       if (!schedule || !question?.content_payload) throw new Error('Queued question or schedule no longer exists.');
       const config = await automationConfiguration(schedule.owner_id);
       if (!config.ready) throw new Error('Telegram or Gemini connection is unavailable.');
-      messageId = await publishQuestion(queued.chapter_number, question.content_payload as GeneratedQuestion, Number(queued.sequence_number || 1), schedule.caption_style, config);
+      const item = question.content_payload as GeneratedQuestion;
+      const outputMode = currentItem.output_mode === 'template' || currentItem.output_mode === 'quiz'
+        ? currentItem.output_mode as 'template' | 'quiz'
+        : chooseOutputMode(schedule.output_mode || 'quiz', item.type, Number(queued.sequence_number || 1));
+      messageId = await publishQuestion(queued.chapter_number, item, Number(queued.sequence_number || 1), schedule.caption_style, outputMode, config, schedule.owner_id, currentItem.media_path || null);
       const publishedAt = new Date().toISOString();
       await Promise.all([
-        adminRest(`telegram_run_items?id=eq.${queued.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'published', telegram_message_id: messageId }) }),
+        adminRest(`telegram_run_items?id=eq.${queued.id}&status=eq.sending`, { method: 'PATCH', body: JSON.stringify({ status: 'published', telegram_message_id: messageId }) }),
         adminRest(`publish_targets?question_id=eq.${queued.question_id}&target=eq.telegram`, { method: 'PATCH', body: JSON.stringify({ status: 'published', external_id: messageId, published_at: publishedAt }) }),
         adminRest(`questions?id=eq.${queued.question_id}`, { method: 'PATCH', body: JSON.stringify({ status: 'published', published_at: publishedAt }) }),
       ]);
+      await deletePreparedMedia(currentItem.media_path || null);
     } catch (error: any) {
-      await adminRest(`telegram_run_items?id=eq.${queued.id}`, {
+      await adminRest(`telegram_run_items?id=eq.${queued.id}&status=eq.sending`, {
         method: 'PATCH', body: JSON.stringify({ status: 'failed', error: cleanText(error?.message || error, 1000) }),
       }).catch(() => null);
     }

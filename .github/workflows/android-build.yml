@@ -121,15 +121,18 @@ jobs:
           retention-days: 14
 
       - name: Publish Android test APK to GitHub Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        # The v1.1.19 review build needs a direct download while Actions artifact
+        # storage is full. Keep this exception scoped to its review branch.
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.head_ref == 'codex/telegram-design-review-1-1-19')
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           TAG="v${APP_VERSION}-test"
+          TARGET_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --target "$GITHUB_SHA" --prerelease \
+            gh release create "$TAG" --target "$TARGET_SHA" --prerelease \
               --title "MT EPS TOPIK v${APP_VERSION} Test Builds" \
               --notes "Test builds for Android and Windows. Android production signing remains secret-gated." \
               || gh release view "$TAG" >/dev/null
