@@ -39,8 +39,8 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    const generation = await processGenerationQueue(1);
     const delivery = await publishDuePosts(20);
+    const generation = await processGenerationQueue(1);
     return json({ ok: true, checked: schedules.length, due: due.length, results, generation, delivery });
   } catch (error: any) {
     console.error('telegram-scheduler error', error);

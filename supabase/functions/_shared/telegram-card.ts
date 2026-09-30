@@ -1,3 +1,5 @@
+import { loadCardAssets } from './telegram-card-assets.ts';
+
 // Server-side version of the built-in four-choice Question card: green canvas,
 // white rounded sheet, dark EPS badge, and four numbered answer tiles.
 // The renderer uses the same question fields as CardQuestion, never an AI-drawn
@@ -81,9 +83,8 @@ let renderPromise: Promise<(svg: string) => Uint8Array> | null = null;
 async function getRenderer() {
   if (!renderPromise) renderPromise = (async () => {
     const { initWasm, Resvg } = await import('npm:@resvg/resvg-wasm@2.6.2');
-    const wasm = await Deno.readFile(new URL('./fonts/resvg_bg.wasm', import.meta.url));
+    const { wasm, fonts } = await loadCardAssets();
     await initWasm(wasm);
-    const fonts = await Promise.all(['NotoSansKR.ttf', 'NotoSansMyanmar.ttf'].map((name) => Deno.readFile(new URL(`./fonts/${name}`, import.meta.url))));
     return (svg: string) => {
       const renderer = new Resvg(svg, { font: { fontBuffers: fonts, defaultFontFamily: 'Noto Sans KR' }, fitTo: { mode: 'width', value: WIDTH } });
       try {

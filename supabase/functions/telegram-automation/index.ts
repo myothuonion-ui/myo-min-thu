@@ -1,12 +1,15 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import {
   adminRest,
+  automationConfiguration,
   corsHeaders,
   deleteUserAutomationConnection,
+  deletePreparedMedia,
   executeSchedule,
   getUserConnection,
   json,
   normalizeScheduleInput,
+  prepareQuestionDelivery,
   requireUser,
   runToClient,
   saveUserAutomationConnection,
@@ -127,17 +130,28 @@ Deno.serve(async (req: Request) => {
       const id = Number(body?.id);
       const mode = String(body?.outputMode || '');
       if (!Number.isSafeInteger(id) || id < 1 || !['quiz', 'template'].includes(mode)) return json({ error: 'Invalid post design.' }, 400);
-      const rows = await adminRest(`telegram_run_items?select=id,run_id,question_type,status&id=eq.${id}&limit=1`);
+      const rows = await adminRest(`telegram_run_items?select=*&id=eq.${id}&limit=1`);
       const item = Array.isArray(rows) ? rows[0] : null;
       if (!item || item.status !== 'queued') return json({ error: 'Only queued posts can change design.' }, 409);
       if (mode === 'template' && item.question_type === 'listening') return json({ error: 'Listening needs the audio quiz design.' }, 400);
       const runRows = await adminRest(`telegram_schedule_runs?select=schedule_id&id=eq.${item.run_id}&limit=1`);
       const run = Array.isArray(runRows) ? runRows[0] : null;
-      if (!run || !await getOwnedSchedule(run.schedule_id, user.id)) return json({ error: 'Post not found.' }, 404);
+      const schedule = run ? await getOwnedSchedule(run.schedule_id, user.id) : null;
+      if (!schedule) return json({ error: 'Post not found.' }, 404);
+      const questions = await adminRest(`questions?select=content_payload&id=eq.${item.question_id}&limit=1`);
+      const question = Array.isArray(questions) ? questions[0]?.content_payload : null;
+      if (!question) return json({ error: 'Question not found.' }, 404);
+      const config = await automationConfiguration(user.id);
+      if (!config.ready) return json({ error: 'Connect your Gemini and NVIDIA keys first.' }, 409);
+      const prepared = await prepareQuestionDelivery(schedule, item.run_id, item.chapter_number, question, item.sequence_number, config, mode as 'quiz' | 'template');
       const updated = await adminRest(`telegram_run_items?id=eq.${id}&status=eq.queued`, {
-        method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ output_mode: mode }),
+        method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ output_mode: mode, media_path: prepared.mediaPath }),
       });
-      if (!Array.isArray(updated) || !updated.length) return json({ error: 'Post was already sent.' }, 409);
+      if (!Array.isArray(updated) || !updated.length) {
+        await deletePreparedMedia(prepared.mediaPath);
+        return json({ error: 'Post was already sent.' }, 409);
+      }
+      await deletePreparedMedia(item.media_path || null);
       return json({ ok: true });
     }
 

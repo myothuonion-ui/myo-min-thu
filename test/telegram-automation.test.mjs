@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 globalThis.Deno = { env: { get: (name) => ({ SUPABASE_URL: 'https://project.example', SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_test' })[name] || '' } };
 
-const { scheduledRunKey, upcomingRuns, plansForRun, advanceRotation, chooseOutputMode, requireUser, normalizeScheduleInput } = await import('../supabase/functions/_shared/telegram-automation.ts');
+const { scheduledRunKey, upcomingRuns, plansForRun, advanceRotation, chooseOutputMode, requireUser, normalizeScheduleInput, generationChunks, prepareQuestionDelivery, publishDuePosts } = await import('../supabase/functions/_shared/telegram-automation.ts');
 const { renderQuestionCardSvg } = await import('../supabase/functions/_shared/telegram-card.ts');
 
 test('a delayed cron tick catches up once without shifting the run key', () => {
@@ -84,4 +84,65 @@ test('the authenticated user comes from Supabase Auth, not an unverified token p
     const denied = await requireUser(new Request('https://project.example', { headers: { Authorization: 'Bearer forged-token' } }));
     assert.equal(denied.status, 401);
   } finally { globalThis.fetch = original; }
+});
+
+test('large fixed and smart plans preserve their counts in bounded generation tasks', () => {
+  const fixed = { chapter: 1, mode: 'fixed', counts: { vocab: 100, grammar: 30, blank: 1, reading: 0, listening: 0 }, totalCount: 1, allowedTypes: ['vocab', 'grammar', 'blank'] };
+  const smart = { ...fixed, chapter: 2, mode: 'smart', totalCount: 99 };
+  const chunks = generationChunks([fixed, smart], 2);
+  assert.equal(chunks.length, 116);
+  const fixedChunks = chunks.filter((plan) => plan.chapter === 1);
+  for (const type of Object.keys(fixed.counts)) assert.equal(fixedChunks.reduce((n, plan) => n + plan.counts[type], 0), fixed.counts[type]);
+  assert.equal(chunks.filter((plan) => plan.chapter === 2).reduce((n, plan) => n + plan.totalCount, 0), 99);
+  for (const plan of chunks) assert.ok(plan.mode === 'smart' ? plan.totalCount <= 2 : Object.values(plan.counts).reduce((a,b) => a+b,0) <= 2);
+});
+
+const sample = { type: 'reading', title: 'Practice', question_text: '다음 중 맞는 것은?', options: ['첫째', '둘째', '셋째', '넷째'].map((text, index) => ({ id: index + 1, text })), correct_option: 1, correct_answer: '첫째', explanation_mm: 'ပထမအဖြေက မှန်ပါတယ်။' };
+
+test('Auto falls back to quiz before queueing a card that cannot fit', async () => {
+  const long = { ...sample, question_text: '한'.repeat(200) };
+  assert.equal(chooseOutputMode('auto', 'reading', 1, long), 'quiz');
+  const prepared = await prepareQuestionDelivery({ output_mode: 'auto', caption_style: 'exam' }, 'run', 1, long, 1, {});
+  assert.deepEqual(prepared, { outputMode: 'quiz', mediaPath: null });
+});
+
+test('a listening item without audio material never becomes deliverable', async () => {
+  await assert.rejects(prepareQuestionDelivery({ output_mode: 'quiz', caption_style: 'exam' }, 'run', 1, { ...sample, type: 'listening' }, 1, {}), /audio transcript/);
+});
+
+test('delivery uses the design from the atomic claim and cached media without calling AI', async () => {
+  const original = globalThis.fetch;
+  const owner = '12345678-1234-1234-1234-123456789abc';
+  const media = `${owner}/12345678-1234-1234-1234-123456789abc/12345678-1234-1234-1234-123456789abc.png`;
+  let sent = 0;
+  globalThis.fetch = async (url, init = {}) => {
+    const json = (value) => new Response(JSON.stringify(value));
+    const path = String(url).split('/rest/v1/')[1] || '';
+    if (String(url).includes('/storage/v1/object/authenticated/')) return new Response(new Uint8Array([137,80,78,71]));
+    if (String(url).includes('/storage/v1/')) return json({});
+    if (String(url).startsWith('https://api.telegram.org/')) {
+      assert.match(String(url), /sendPhoto$/);
+      assert.ok(init.body instanceof FormData);
+      assert.match(init.body.get('caption'), /<tg-spoiler>.*첫째/s);
+      assert.equal(init.body.get('parse_mode'), 'HTML');
+      assert.ok(init.body.get('photo') instanceof Blob);
+      sent++;
+      return json({ ok: true, result: { message_id: 42 } });
+    }
+    assert.ok(path, `Unexpected external request: ${url}`);
+    if (path.startsWith('rpc/telegram_get_user_connection_secret')) return json(JSON.stringify({ telegramToken:'12345:fake_token',telegramChatId:'-10012345',geminiKey:'fake_gemini',nvidiaKey:'fake_nvidia' }));
+    if (init.method === 'PATCH') {
+      const update = JSON.parse(init.body);
+      if (update.status === 'sending') return json([{ id:1,run_id:'run',question_id:'question',output_mode:'template',media_path:media }]);
+      return json([]);
+    }
+    if (path.startsWith('telegram_schedule_runs')) return json([{ id:'run',schedule_id:'schedule',requested_count:1 }]);
+    if (path.startsWith('telegram_schedules')) return json([{ id:'schedule',owner_id:owner,caption_style:'exam',output_mode:'quiz' }]);
+    if (path.startsWith('questions')) return json([{ id:'question',content_payload:sample }]);
+    if (path.startsWith('telegram_generation_tasks')) return json([]);
+    if (path.includes('status=eq.queued&publish_at=')) return json([{ id:1,run_id:'run',question_id:'question',chapter_number:1,sequence_number:1,output_mode:'quiz' }]);
+    if (path.startsWith('telegram_run_items')) return json([]);
+    throw new Error(`Unexpected database request: ${path}`);
+  };
+  try { await publishDuePosts(1); assert.equal(sent, 1); } finally { globalThis.fetch = original; }
 });

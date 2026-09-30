@@ -15,6 +15,14 @@ alter table public.telegram_run_items
   add column if not exists output_mode text;
 
 alter table public.telegram_run_items
+  add column if not exists media_path text;
+
+-- Prepared PNG/audio is accessible only to the server's service role.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('telegram-automation-media', 'telegram-automation-media', false, 9000000, array['image/png', 'audio/wav'])
+on conflict (id) do nothing;
+
+alter table public.telegram_run_items
   add constraint telegram_run_items_output_mode_check
   check (output_mode is null or output_mode in ('quiz', 'template'));
 
