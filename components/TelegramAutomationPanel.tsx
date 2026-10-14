@@ -12,6 +12,8 @@ import {
   PlusIcon,
   TrashIcon,
 } from '@heroicons/react/24/solid';
+import { StudioDesignEditor } from './StudioDesignEditor';
+import { normalizeStudioSettings } from '../supabase/functions/_shared/studio-layout';
 import { getProviderSettings, onAppSettingsChanged } from '../services/appSettingsService';
 import {
   TELEGRAM_QUESTION_TYPES,
@@ -21,7 +23,7 @@ import {
   deleteTelegramSchedule,
   disconnectTelegramConnection,
   getTelegramAutomationDashboard,
-  runTelegramScheduleNow,
+  previewTelegramSchedule,
   saveTelegramConnection,
   saveTelegramSchedule,
   setTelegramPostDesign,
@@ -92,7 +94,7 @@ function EditableNumberInput({ value, onChange, ...props }: React.InputHTMLAttri
     }} />;
 }
 
-export const TelegramAutomationPanel: React.FC = () => {
+export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connection'; onPreview?: () => void }> = ({ section = 'all', onPreview }) => {
   const [dashboard, setDashboard] = useState<TelegramAutomationDashboard | null>(null);
   const [draft, setDraft] = useState<TelegramSchedule>(createDefaultTelegramSchedule());
   const [bulkPlan, setBulkPlan] = useState<TelegramChapterPlan>(createDefaultChapterPlan(1));
@@ -307,11 +309,12 @@ export const TelegramAutomationPanel: React.FC = () => {
   const runNow = async (id?: string) => {
     if (!id) return;
     setBusy(`run:${id}`);
-    setMessage('Generating and publishing the scheduled questions…');
+    setMessage('Generating preview drafts. They will wait for your Publish action.');
     try {
-      const run = await runTelegramScheduleNow(id);
+      const run = await previewTelegramSchedule(id);
       await refresh(id);
-      setMessage(`Run ${run.status}: ${runSummary(run)}.`);
+      setMessage(`Preview ${run.status}. Questions are being generated and reviewed; open Preview to inspect them.`);
+      onPreview?.();
     } catch (error: any) {
       setMessage(error?.message || 'Manual run failed.');
     } finally {
@@ -357,7 +360,7 @@ export const TelegramAutomationPanel: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className={`rounded-2xl border p-4 ${dashboard?.configured.ready ? 'border-emerald-200 bg-emerald-50' : 'border-sky-200 bg-sky-50'}`}>
+      <div hidden={section === 'plan'} className={`rounded-2xl border p-4 ${dashboard?.configured.ready ? 'border-emerald-200 bg-emerald-50' : 'border-sky-200 bg-sky-50'}`}>
         <div className="flex items-start gap-3">
           {dashboard?.configured.ready ? <CheckCircleIcon className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600" /> : <PaperAirplaneIcon className="mt-0.5 h-6 w-6 shrink-0 text-sky-600" />}
           <div className="min-w-0 flex-1">
@@ -400,6 +403,7 @@ export const TelegramAutomationPanel: React.FC = () => {
         )}
       </div>
 
+      <div hidden={section === 'connection'} className="space-y-5">
       {(dashboard?.schedules.length || 0) > 0 && (
         <div>
           <div className="mb-2 text-xs font-black uppercase tracking-wider text-slate-500">Saved schedules</div>
@@ -419,18 +423,6 @@ export const TelegramAutomationPanel: React.FC = () => {
           <button type="button" onClick={() => setDraft(createDefaultTelegramSchedule())} className="mt-2 flex items-center gap-1 text-xs font-extrabold text-sky-700"><PlusIcon className="h-4 w-4" /> New schedule</button>
         </div>
       )}
-
-      {visiblePosts.length > 0 && <div className="rounded-2xl border border-slate-200 bg-white p-4">
-        <div className="text-sm font-black text-slate-900">Generated post queue · latest run</div>
-        <div className="mt-1 text-[11px] text-slate-500">Inspect the question and four choices. Change the design before its scheduled time.</div>
-        <div className="mt-3 max-h-96 space-y-2 overflow-auto">{visiblePosts.map((post) => <details key={post.id} className="rounded-xl border border-slate-200 p-3">
-          <summary className="cursor-pointer text-xs font-bold text-slate-800">Chapter {post.chapter} · {typeLabels[post.type]} · {post.publishAt ? new Intl.DateTimeFormat('en-GB', { timeZone: draft.timezone, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(post.publishAt)) : 'No time'} · {post.status}</summary>
-          <div className="mt-2 whitespace-pre-wrap text-xs text-slate-700">{post.questionText || 'Question is still being generated.'}</div>
-          <ol className="mt-2 list-inside list-decimal text-xs text-slate-600">{post.options.map((option, index) => <li key={index}>{option}</li>)}</ol>
-          {post.error && <div className="mt-2 text-xs text-rose-700">{post.error}</div>}
-          <select aria-label={`Post ${post.id} design`} value={post.outputMode} disabled={post.status !== 'queued' || busy === `design:${post.id}`} onChange={(event) => void changePostDesign(post.id, event.target.value as 'quiz' | 'template')} className={`${inputClass} mt-2`}><option value="quiz">Telegram quiz</option><option value="template" disabled={post.type === 'listening'}>My built-in card</option></select>
-        </details>)}</div>
-      </div>}
 
       <div className="rounded-2xl border border-slate-200 bg-white p-4">
         <div className="flex items-center gap-2 text-base font-black text-slate-950"><CalendarDaysIcon className="h-5 w-5 text-sky-600" /> Schedule</div>
@@ -452,8 +444,9 @@ export const TelegramAutomationPanel: React.FC = () => {
           <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Difficulty</span><select value={draft.difficulty} onChange={(event) => setDraft((current) => ({ ...current, difficulty: event.target.value as TelegramSchedule['difficulty'] }))} className={inputClass}><option value="mixed">Mixed</option><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select></label>
           <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Caption style</span><select value={draft.captionStyle} onChange={(event) => setDraft((current) => ({ ...current, captionStyle: event.target.value as TelegramSchedule['captionStyle'] }))} className={inputClass}><option value="mixed">Mixed</option><option value="friendly">Friendly</option><option value="exam">Exam</option><option value="challenge">Challenge</option></select></label>
         </div>
-        <label className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Telegram post design</span><select value={draft.outputMode || 'quiz'} onChange={(event) => setDraft((current) => ({ ...current, outputMode: event.target.value as TelegramSchedule['outputMode'] }))} className={inputClass}><option value="quiz">Telegram quiz · tap an answer</option><option value="template">My built-in question card · four choices in the image</option><option value="auto">Auto · choose one design per question</option></select></label>
+        <label className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Telegram post design</span><select value={draft.outputMode || 'quiz'} onChange={(event) => setDraft((current) => ({ ...current, outputMode: event.target.value as TelegramSchedule['outputMode'] }))} className={inputClass}><option value="text">Text · question and choices</option><option value="template">Built-in Image</option><option value="auto">By question type · use choices below</option><option value="quiz">Telegram Quiz · tap an answer</option></select></label>
         <div className="mt-1 text-[11px] font-semibold text-slate-500">One question makes one post. The card image keeps its four choices; no duplicate poll is added.</div>
+        <div className="mt-4"><StudioDesignEditor value={normalizeStudioSettings(draft.studioSettings)} onChange={(studioSettings) => setDraft((current) => ({ ...current, studioSettings }))} /></div>
         <label className="mt-3 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-3"><span><span className="block text-sm font-black text-slate-800">Automation enabled</span><span className="block text-[11px] font-semibold text-slate-500">Runs on selected days while the app is closed.</span></span><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft((current) => ({ ...current, enabled: event.target.checked }))} className="h-5 w-5 accent-sky-600" /></label>
       </div>
 
@@ -512,11 +505,13 @@ export const TelegramAutomationPanel: React.FC = () => {
 
       <div className="grid grid-cols-2 gap-2">
         <button type="button" onClick={save} disabled={busy === 'save' || totalQuestions < 1 || draft.chapterPlans.length < 1 || draft.daysOfWeek.length < 1} className="rounded-xl bg-slate-950 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300">{busy === 'save' ? 'Saving…' : 'Save schedule'}</button>
-        <button type="button" onClick={() => void runNow(draft.id)} disabled={!draft.id || !dashboard?.configured.ready || busy === `run:${draft.id}`} className="flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300"><PlayIcon className="h-4 w-4" /> {busy === `run:${draft.id}` ? 'Running…' : 'Run now'}</button>
+        <button type="button" onClick={() => void runNow(draft.id)} disabled={!draft.id || !dashboard?.configured.ready || busy === `run:${draft.id}`} className="flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300"><PlayIcon className="h-4 w-4" /> {busy === `run:${draft.id}` ? 'Starting…' : 'Generate preview'}</button>
       </div>
       {draft.id && <button type="button" onClick={() => void removeSchedule(draft.id)} disabled={busy === `delete:${draft.id}`} className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-white px-4 py-2.5 text-xs font-extrabold text-rose-700"><TrashIcon className="h-4 w-4" /> Delete schedule</button>}
+      </div>
       {message && <div className={`rounded-xl p-3 text-xs font-bold leading-relaxed ${/fail|error|required|unable|missing|enter|first/i.test(message) ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}`}>{message}</div>}
       <div className="flex items-start gap-2 rounded-xl bg-slate-100 p-3 text-[11px] font-semibold leading-relaxed text-slate-600"><ClockIcon className="mt-0.5 h-4 w-4 shrink-0" /> Scheduled times follow the chosen timezone. Duplicate questions are skipped, and every run records sent, skipped, and failed counts.</div>
     </div>
   );
 };
+

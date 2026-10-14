@@ -3,6 +3,7 @@ import {
   CONTENT_BANK_PUBLISHABLE_KEY,
   getContentAdminAccessToken,
 } from './supabaseAdminAuthService';
+import { defaultStudioSettings, type StudioQuestion, type StudioSettings } from '../supabase/functions/_shared/studio-layout';
 
 export const TELEGRAM_QUESTION_TYPES = ['vocab', 'grammar', 'blank', 'reading', 'listening'] as const;
 export type TelegramQuestionType = typeof TELEGRAM_QUESTION_TYPES[number];
@@ -18,12 +19,14 @@ export interface TelegramChapterPlan {
 }
 
 export type TelegramChapterStrategy = 'all' | 'sequential' | 'random';
-export type TelegramOutputMode = 'quiz' | 'template' | 'auto';
+export type TelegramOutputMode = 'quiz' | 'template' | 'auto' | 'text';
 
 export interface TelegramSchedule {
   id?: string;
   name: string;
   enabled: boolean;
+  paused?: boolean;
+  studioSettings?: StudioSettings;
   timezone: 'Asia/Seoul' | 'Asia/Yangon' | 'UTC';
   localTime: string;
   postTimes: string[];
@@ -59,7 +62,7 @@ export interface TelegramScheduleRun {
   id: string;
   scheduleId: string;
   status: 'queued' | 'running' | 'completed' | 'partial' | 'failed' | 'skipped';
-  trigger: 'schedule' | 'manual';
+  trigger: 'schedule' | 'manual' | 'preview';
   requestedCount: number;
   generatedCount: number;
   publishedCount: number;
@@ -70,6 +73,7 @@ export interface TelegramScheduleRun {
 }
 
 export interface TelegramAutomationDashboard {
+  controls?: { paused: boolean; dailyLimit: number; timezone: string; lastPublishAt?: string | null };
   configured: {
     telegram: boolean;
     gemini: boolean;
@@ -83,11 +87,18 @@ export interface TelegramAutomationDashboard {
   queuedPosts: Array<{
     id: number;
     runId: string;
+    scheduleId?: string;
+    sequence?: number;
     chapter: number;
     type: TelegramQuestionType;
     status: string;
     publishAt: string | null;
-    outputMode: 'quiz' | 'template';
+    outputMode: 'quiz' | 'template' | 'text';
+    content?: StudioQuestion;
+    studioSettings?: StudioSettings;
+    imageCount?: number;
+    qaStatus?: string;
+    revision?: number;
     questionText: string;
     options: string[];
     error: string | null;
@@ -128,7 +139,9 @@ export function cloneChapterPlan(plan: TelegramChapterPlan, chapter: number): Te
 export function createDefaultTelegramSchedule(): TelegramSchedule {
   return {
     name: 'Daily EPS-TOPIK Practice',
-    enabled: true,
+    enabled: false,
+    paused: false,
+    studioSettings: defaultStudioSettings(),
     timezone: 'Asia/Seoul',
     localTime: '20:00',
     postTimes: ['20:00'],
@@ -202,3 +215,24 @@ export async function sendTelegramTest(): Promise<string> {
 export async function setTelegramPostDesign(id: number, outputMode: 'quiz' | 'template'): Promise<void> {
   await callAutomation('POST', { action: 'set_item_output_mode', id, outputMode });
 }
+
+export async function previewTelegramSchedule(id: string): Promise<TelegramScheduleRun> {
+  const data = await callAutomation<{ run: TelegramScheduleRun }>('POST', { action: 'preview_schedule', id });
+  return data.run;
+}
+export async function saveStudioControls(controls: NonNullable<TelegramAutomationDashboard['controls']>): Promise<void> {
+  await callAutomation('POST', { action: 'save_controls', controls });
+}
+export async function pauseStudioSchedule(id: string, paused: boolean): Promise<void> {
+  await callAutomation('POST', { action: 'pause_schedule', id, paused });
+}
+export async function publishStudioRun(id: string, startAt: string, intervalMinutes: number): Promise<void> {
+  await callAutomation('POST', { action: 'publish_preview', id, startAt, intervalMinutes });
+}
+export async function editStudioPost(id: number, revision: number, content: StudioQuestion, studioSettings: StudioSettings, outputMode: 'text' | 'template' | 'quiz'): Promise<void> {
+  await callAutomation('POST', { action: 'edit_post', id, revision, content, studioSettings, outputMode });
+}
+export async function holdStudioPost(id: number): Promise<void> {
+  await callAutomation('POST', { action: 'hold_post', id });
+}
+

@@ -5,18 +5,25 @@ import {
   corsHeaders,
   deleteUserAutomationConnection,
   deletePreparedMedia,
+  deleteDeliveryMedia,
+  enqueueSchedule,
   executeSchedule,
+  getStudioControls,
   getUserConnection,
   json,
   normalizeScheduleInput,
+  processGenerationQueue,
   prepareQuestionDelivery,
   requireUser,
+  reviewEditedStudioQuestion,
+  validateStudioEditInput,
   runToClient,
   saveUserAutomationConnection,
   scheduleToClient,
   sendTelegramTestMessage,
   type ScheduleRecord,
 } from '../_shared/telegram-automation.ts';
+import { normalizeStudioSettings } from '../_shared/studio-layout.ts';
 
 async function getOwnedSchedule(id: string, ownerId: string): Promise<ScheduleRecord | null> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
@@ -25,9 +32,10 @@ async function getOwnedSchedule(id: string, ownerId: string): Promise<ScheduleRe
 }
 
 async function dashboard(ownerId: string) {
-  const [schedules, connection] = await Promise.all([
+  const [schedules, connection, controls] = await Promise.all([
     adminRest(`telegram_schedules?select=*&owner_id=eq.${ownerId}&order=updated_at.desc&limit=100`),
     getUserConnection(ownerId),
+    getStudioControls(ownerId),
   ]);
   const safeSchedules = Array.isArray(schedules) ? schedules as ScheduleRecord[] : [];
   const scheduleIds = safeSchedules.map((schedule) => schedule.id);
@@ -35,8 +43,14 @@ async function dashboard(ownerId: string) {
     ? await adminRest(`telegram_schedule_runs?select=*&schedule_id=in.(${scheduleIds.join(',')})&order=created_at.desc&limit=100`)
     : [];
   const runIds = (Array.isArray(runs) ? runs : []).map((run: any) => run.id);
+  if (runIds.length) {
+    const stale = encodeURIComponent(new Date(Date.now() - 20 * 60_000).toISOString());
+    await adminRest(`telegram_run_items?run_id=in.(${runIds.join(',')})&status=eq.editing&updated_at=lt.${stale}`, {
+      method: 'PATCH', body: JSON.stringify({ status: 'held', qa_status: 'rejected', error: 'Edit review timed out. Your text is saved; open Edit card and recheck it.' }),
+    });
+  }
   const postRows = runIds.length
-    ? await adminRest(`telegram_run_items?select=id,run_id,question_id,chapter_number,question_type,status,publish_at,output_mode,error&run_id=in.(${runIds.join(',')})&order=id.desc&limit=100`)
+    ? await adminRest(`telegram_run_items?select=*&run_id=in.(${runIds.join(',')})&order=id.desc&limit=500`)
     : [];
   const questionIds = [...new Set((Array.isArray(postRows) ? postRows : []).map((item: any) => item.question_id).filter(Boolean))];
   const questionRows = questionIds.length
@@ -46,6 +60,7 @@ async function dashboard(ownerId: string) {
   const geminiReady = Boolean(connection?.gemini_ready);
   const nvidiaReady = Boolean(connection?.nvidia_ready);
   return {
+    controls: { paused: controls.paused, dailyLimit: controls.daily_limit, timezone: controls.timezone, lastPublishAt: controls.last_claim_at || null },
     configured: { telegram: Boolean(connection), gemini: geminiReady, nvidia: nvidiaReady, ready: Boolean(connection && geminiReady && nvidiaReady) },
     destination: connection?.destination_label || null,
     connection: connection ? {
@@ -63,16 +78,34 @@ async function dashboard(ownerId: string) {
     queuedPosts: (Array.isArray(postRows) ? postRows : []).sort((a: any, b: any) => Number(a.id) - Number(b.id)).map((item: any) => ({
       id: item.id,
       runId: item.run_id,
+      scheduleId: (Array.isArray(runs) ? runs : []).find((run: any) => run.id === item.run_id)?.schedule_id,
+      sequence: item.sequence_number,
       chapter: item.chapter_number,
       type: item.question_type,
       status: item.status,
       publishAt: item.publish_at,
       outputMode: item.output_mode || 'quiz',
-      questionText: String(questionById.get(item.question_id)?.question_text || ''),
-      options: (questionById.get(item.question_id)?.options || []).map((option: any) => String(option.text || '')),
+      content: item.content_override || questionById.get(item.question_id),
+      studioSettings: item.studio_settings || undefined,
+      imageCount: item.media_paths?.length || (item.media_path?.endsWith('.png') ? 1 : 0),
+      qaStatus: item.qa_status || 'approved',
+      revision: item.revision || 0,
+      questionText: String((item.content_override || questionById.get(item.question_id))?.question_text || ''),
+      options: ((item.content_override || questionById.get(item.question_id))?.options || []).map((option: any) => String(option.text || '')),
       error: item.error || null,
     })),
   };
+}
+
+async function getOwnedItem(id: number, ownerId: string) {
+  if (!Number.isSafeInteger(id) || id < 1) return null;
+  const rows = await adminRest(`telegram_run_items?select=*&id=eq.${id}&limit=1`);
+  const item = Array.isArray(rows) ? rows[0] : null;
+  if (!item) return null;
+  const runs = await adminRest(`telegram_schedule_runs?select=*&id=eq.${item.run_id}&limit=1`);
+  const run = Array.isArray(runs) ? runs[0] : null;
+  const schedule = run ? await getOwnedSchedule(run.schedule_id, ownerId) : null;
+  return schedule ? { item, run, schedule } : null;
 }
 
 Deno.serve(async (req: Request) => {
@@ -86,6 +119,74 @@ Deno.serve(async (req: Request) => {
 
     const body = await req.json().catch(() => ({}));
     const action = String(body?.action || '');
+
+    if (action === 'save_controls') {
+      const controls = body?.controls || {};
+      const limit = Number(controls.dailyLimit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 10000 || !['Asia/Seoul','Asia/Yangon','UTC'].includes(controls.timezone)) return json({ error: 'Choose a daily limit from 1 to 10000 and a supported timezone.' }, 400);
+      await adminRest('telegram_studio_controls?on_conflict=owner_id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify({ owner_id: user.id, paused: controls.paused === true, daily_limit: limit, timezone: controls.timezone, updated_at: new Date().toISOString() }) });
+      return json({ ok: true });
+    }
+
+    if (action === 'pause_schedule') {
+      const schedule = await getOwnedSchedule(String(body?.id || ''), user.id);
+      if (!schedule) return json({ error: 'Plan not found.' }, 404);
+      await adminRest(`telegram_schedules?id=eq.${schedule.id}&owner_id=eq.${user.id}`, { method: 'PATCH', body: JSON.stringify({ paused: body.paused === true }) });
+      return json({ ok: true });
+    }
+
+    if (action === 'preview_schedule') {
+      const schedule = await getOwnedSchedule(String(body?.id || ''), user.id);
+      if (!schedule) return json({ error: 'Plan not found.' }, 404);
+      const run = await enqueueSchedule(schedule, 'preview', `preview:${crypto.randomUUID()}`);
+      if (!run) throw new Error('Could not create preview.');
+      EdgeRuntime.waitUntil(processGenerationQueue(1, run.id).catch((error) => console.error('Studio preview generation failed', error)));
+      return json({ ok: true, run }, 202);
+    }
+
+    if (action === 'publish_preview') {
+      const id = String(body?.id || '');
+      if (!/^[0-9a-f-]{36}$/i.test(id) || !Number.isFinite(Date.parse(body?.startAt))) return json({ error: 'Choose a valid run and future time.' }, 400);
+      const result = await adminRest('rpc/queue_telegram_studio_run', { method: 'POST', body: JSON.stringify({ p_run_id: id, p_owner_id: user.id, p_start_at: body.startAt, p_interval: Number(body.intervalMinutes) }) });
+      return json({ ok: true, result });
+    }
+
+    if (action === 'hold_post') {
+      const owned = await getOwnedItem(Number(body?.id), user.id);
+      if (!owned) return json({ error: 'Post not found.' }, 404);
+      const rows = await adminRest(`telegram_run_items?id=eq.${owned.item.id}&status=eq.queued`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ status: 'held', error: 'Held by you. Choose a new time to resume.' }) });
+      if (!Array.isArray(rows) || !rows.length) return json({ error: 'This post is no longer queued. Refresh Studio.' }, 409);
+      return json({ ok: true });
+    }
+
+    if (action === 'edit_post') {
+      const owned = await getOwnedItem(Number(body?.id), user.id);
+      if (!owned) return json({ error: 'Post not found.' }, 404);
+      const { item, schedule } = owned;
+      if (!['draft','held','queued'].includes(item.status)) return json({ error: 'Only unsent draft, held or queued questions can be edited.' }, 409);
+      if (body.content?.type !== item.question_type || !['text','template','quiz'].includes(body.outputMode)) return json({ error: 'Keep the original question type and choose a valid output.' }, 400);
+      const settings = normalizeStudioSettings(body.studioSettings);
+      const editedContent = validateStudioEditInput(body.content);
+      const config = await automationConfiguration(user.id);
+      if (!config.ready) return json({ error: 'Connect your Gemini and NVIDIA keys before reviewing edits.' }, 409);
+      const revision = Number(body.revision);
+      if (!Number.isSafeInteger(revision) || revision < 0) return json({ error: 'Refresh this post before editing.' }, 409);
+      const claimed = await adminRest(`telegram_run_items?id=eq.${item.id}&revision=eq.${revision}&status=in.(draft,held,queued)`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ status: 'editing', qa_status: 'checking', revision: revision + 1, content_override: editedContent, studio_settings: settings, output_mode: body.outputMode, error: null }) });
+      if (!Array.isArray(claimed) || !claimed.length) return json({ error: 'The post changed while you edited it. Refresh Studio.' }, 409);
+      EdgeRuntime.waitUntil((async () => {
+        let prepared: Awaited<ReturnType<typeof prepareQuestionDelivery>> | null = null;
+        try {
+          const content = await reviewEditedStudioQuestion(editedContent, item.chapter_number, config);
+          prepared = await prepareQuestionDelivery({ ...schedule, studio_settings: settings }, item.run_id, item.chapter_number, content, item.sequence_number, config, body.outputMode);
+          await adminRest(`telegram_run_items?id=eq.${item.id}&revision=eq.${revision + 1}&status=eq.editing`, { method: 'PATCH', body: JSON.stringify({ content_override: content, studio_settings: settings, status: item.status === 'draft' ? 'draft' : 'held', qa_status: 'approved', output_mode: prepared.outputMode, media_path: prepared.mediaPath, media_paths: prepared.mediaPaths, audio_path: prepared.audioPath, error: null }) });
+          await deleteDeliveryMedia({ mediaPath: item.media_path, mediaPaths: item.media_paths, audioPath: item.audio_path });
+        } catch (error: any) {
+          if (prepared) await deleteDeliveryMedia(prepared);
+          await adminRest(`telegram_run_items?id=eq.${item.id}&revision=eq.${revision + 1}&status=eq.editing`, { method: 'PATCH', body: JSON.stringify({ status: 'held', qa_status: 'rejected', content_override: editedContent, studio_settings: settings, error: String(error?.message || 'Edit QA failed.').slice(0,1000) }) }).catch(() => null);
+        }
+      })());
+      return json({ ok: true, reviewing: true }, 202);
+    }
 
     if (action === 'save_connection') {
       await saveUserAutomationConnection(user.id, body?.connection || {});
@@ -126,34 +227,7 @@ Deno.serve(async (req: Request) => {
       return json({ ok: true });
     }
 
-    if (action === 'set_item_output_mode') {
-      const id = Number(body?.id);
-      const mode = String(body?.outputMode || '');
-      if (!Number.isSafeInteger(id) || id < 1 || !['quiz', 'template'].includes(mode)) return json({ error: 'Invalid post design.' }, 400);
-      const rows = await adminRest(`telegram_run_items?select=*&id=eq.${id}&limit=1`);
-      const item = Array.isArray(rows) ? rows[0] : null;
-      if (!item || item.status !== 'queued') return json({ error: 'Only queued posts can change design.' }, 409);
-      if (mode === 'template' && item.question_type === 'listening') return json({ error: 'Listening needs the audio quiz design.' }, 400);
-      const runRows = await adminRest(`telegram_schedule_runs?select=schedule_id&id=eq.${item.run_id}&limit=1`);
-      const run = Array.isArray(runRows) ? runRows[0] : null;
-      const schedule = run ? await getOwnedSchedule(run.schedule_id, user.id) : null;
-      if (!schedule) return json({ error: 'Post not found.' }, 404);
-      const questions = await adminRest(`questions?select=content_payload&id=eq.${item.question_id}&limit=1`);
-      const question = Array.isArray(questions) ? questions[0]?.content_payload : null;
-      if (!question) return json({ error: 'Question not found.' }, 404);
-      const config = await automationConfiguration(user.id);
-      if (!config.ready) return json({ error: 'Connect your Gemini and NVIDIA keys first.' }, 409);
-      const prepared = await prepareQuestionDelivery(schedule, item.run_id, item.chapter_number, question, item.sequence_number, config, mode as 'quiz' | 'template');
-      const updated = await adminRest(`telegram_run_items?id=eq.${id}&status=eq.queued`, {
-        method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ output_mode: mode, media_path: prepared.mediaPath }),
-      });
-      if (!Array.isArray(updated) || !updated.length) {
-        await deletePreparedMedia(prepared.mediaPath);
-        return json({ error: 'Post was already sent.' }, 409);
-      }
-      await deletePreparedMedia(item.media_path || null);
-      return json({ ok: true });
-    }
+    if (action === 'set_item_output_mode') return json({ error: 'Open Edit card in Telegram Studio to review and change the output.' }, 409);
 
     if (action === 'test_send') {
       return json({ ok: true, message: await sendTelegramTestMessage(user.id) });
@@ -173,3 +247,4 @@ Deno.serve(async (req: Request) => {
     return json({ error: error?.message || 'Telegram automation failed.', run: error?.run || undefined }, 500);
   }
 });
+

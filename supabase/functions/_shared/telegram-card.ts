@@ -1,4 +1,6 @@
 import { loadCardAssets } from './telegram-card-assets.ts';
+import { renderStudioPages, type StudioQuestion, type StudioSettings } from './studio-layout.ts';
+import { createStudioTextShaper } from './studio-text-shaping.ts';
 
 // Server-side version of the built-in four-choice Question card: green canvas,
 // white rounded sheet, dark EPS badge, and four numbered answer tiles.
@@ -83,10 +85,13 @@ let renderPromise: Promise<(svg: string) => Uint8Array> | null = null;
 async function getRenderer() {
   if (!renderPromise) renderPromise = (async () => {
     const { initWasm, Resvg } = await import('npm:@resvg/resvg-wasm@2.6.2');
-    const { wasm, fonts } = await loadCardAssets();
+    const { wasm, fonts, harfbuzz } = await loadCardAssets();
+    const { default: hbModule } = await import('npm:harfbuzzjs@0.4.13/hb.js');
+    const { default: hbjs } = await import('npm:harfbuzzjs@0.4.13/hbjs.js');
+    const shapeText = createStudioTextShaper(hbjs(await hbModule({ wasmBinary: harfbuzz })), fonts);
     await initWasm(wasm);
     return (svg: string) => {
-      const renderer = new Resvg(svg, { font: { fontBuffers: fonts, defaultFontFamily: 'Noto Sans KR' }, fitTo: { mode: 'width', value: WIDTH } });
+      const renderer = new Resvg(shapeText(svg), { font: { fontBuffers: fonts, defaultFontFamily: 'Noto Sans KR' }, fitTo: { mode: 'width', value: WIDTH } });
       try {
         const image = renderer.render();
         try { return image.asPng(); } finally { image.free(); }
@@ -102,3 +107,14 @@ export async function renderQuestionCardPng(chapter: number, item: CardQuestion,
   if (png.length < 1024 || png.length > 9_000_000) throw new Error('Template PNG has an invalid size.');
   return png;
 }
+
+export async function renderStudioCardPngs(chapter: number, item: StudioQuestion, sequence: number, settings: StudioSettings) {
+  const pages = renderStudioPages(chapter, item, sequence, settings);
+  const render = await getRenderer();
+  return pages.map((page) => {
+    const png = render(page.svg);
+    if (png.length < 1024 || png.length > 9_000_000) throw new Error('Studio PNG has an invalid size.');
+    return png;
+  });
+}
+

@@ -8,6 +8,7 @@ import { KnowledgeImportPanel } from './components/KnowledgeImportPanel';
 import { DesktopUpdatePanel } from './components/DesktopUpdatePanel';
 import { PremiumWorkspaceShell, type Workspace } from './components/PremiumWorkspaceShell';
 import { installAndroidUpdaterBridge } from './services/androidNativeUpdater';
+import { TelegramStudioWorkspace } from './components/TelegramStudioWorkspace';
 import './index.css';
 import './premium-shell.css';
 
@@ -28,6 +29,7 @@ const StudioRoot: React.FC = () => {
       ['topik:open-listening', 'listening'],
       ['topik:open-content-bank', 'generator'],
       ['topik:open-settings', 'settings'],
+      ['topik:open-auto', 'auto'],
       ['topik:load-generator-content', 'generator'],
     ];
     const cleanups = routes.map(([eventName, workspace]) => {
@@ -49,6 +51,7 @@ const StudioRoot: React.FC = () => {
         <section hidden={active !== 'library'}><LibraryWorkspace /></section>
         <section hidden={active !== 'listening'}><ListeningGeneratorPanel embedded /></section>
         <section hidden={active !== 'knowledge'}><KnowledgeImportPanel embedded /></section>
+        <section hidden={active !== 'auto'}>{active === 'auto' && <TelegramStudioWorkspace />}</section>
         <section hidden={active !== 'settings'}><AppSettingsPanel embedded /></section>
       </main>
       <DesktopUpdatePanel />
@@ -58,3 +61,4 @@ const StudioRoot: React.FC = () => {
 
 const root = ReactDOM.createRoot(rootElement);
 root.render(<React.StrictMode><StudioRoot /></React.StrictMode>);
+

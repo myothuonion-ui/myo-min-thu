@@ -103,7 +103,7 @@ test('Auto falls back to quiz before queueing a card that cannot fit', async () 
   const long = { ...sample, question_text: '한'.repeat(200) };
   assert.equal(chooseOutputMode('auto', 'reading', 1, long), 'quiz');
   const prepared = await prepareQuestionDelivery({ output_mode: 'auto', caption_style: 'exam' }, 'run', 1, long, 1, {});
-  assert.deepEqual(prepared, { outputMode: 'quiz', mediaPath: null });
+  assert.deepEqual(prepared, { outputMode: 'quiz', mediaPath: null, mediaPaths: [], audioPath: null });
 });
 
 test('a listening item without audio material never becomes deliverable', async () => {
@@ -130,6 +130,8 @@ test('delivery uses the design from the atomic claim and cached media without ca
       return json({ ok: true, result: { message_id: 42 } });
     }
     assert.ok(path, `Unexpected external request: ${url}`);
+    if (path.startsWith('rpc/claim_telegram_studio_item')) return json({claimed:true,item:{id:1,run_id:'run',question_id:'question',output_mode:'template',media_path:media}});
+    if (path.startsWith('telegram_studio_controls')) return json([]);
     if (path.startsWith('rpc/telegram_get_user_connection_secret')) return json(JSON.stringify({ telegramToken:'12345:fake_token',telegramChatId:'-10012345',geminiKey:'fake_gemini',nvidiaKey:'fake_nvidia' }));
     if (init.method === 'PATCH') {
       const update = JSON.parse(init.body);
@@ -146,3 +148,4 @@ test('delivery uses the design from the atomic claim and cached media without ca
   };
   try { await publishDuePosts(1); assert.equal(sent, 1); } finally { globalThis.fetch = original; }
 });
+

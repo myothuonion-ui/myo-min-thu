@@ -53,8 +53,8 @@ test('primary navigation uses full-page workspaces and keeps only secondary dial
   assert.doesNotMatch(library, /KnowledgeImportPanel|LibraryTab/);
   assert.match(shell, /<KnowledgeImportPanel embedded \/>/);
   assert.match(shell, /<AppSettingsPanel embedded \/>/);
-  assert.match(navigation, /data-ui-design="ink-studio"/);
-  for (const label of ['Create', 'Library', 'Listen', 'Knowledge', 'Settings']) {
+  assert.match(navigation, /data-ui-design="balance-studio"/);
+  for (const label of ['Create', 'Library', 'Listen', 'Auto', 'Settings']) {
     assert.match(navigation, new RegExp(`label: '${label}'`));
   }
   assert.match(read('premium-shell.css'), /\.studio-workspace-page/);
@@ -68,11 +68,11 @@ test('approved Generator dropdown, centered Create navigation, and Library page 
   assert.match(app, /id="card-type-select"/);
   assert.match(app, /<select[\s\S]*\{modes\.map/);
   assert.doesNotMatch(app, /ink-quick-card-types|quickModeOrder|Choose card type/);
-  assert.match(navigationOrder(read('components/PremiumWorkspaceShell.tsx')), /^library,listening,generator,knowledge,settings$/);
-  assert.doesNotMatch(read('components/PremiumWorkspaceShell.tsx'), /ink-appbar|<header/);
+  assert.match(navigationOrder(read('components/PremiumWorkspaceShell.tsx')), /^library,listening,generator,auto,settings$/);
+  assert.match(read('components/PremiumWorkspaceShell.tsx'), /aria-label="Knowledge"/);
   assert.match(css, /\.ink-nav-create/);
-  assert.match(css, /--ink-paper: #f7f2ea/);
-  assert.match(css, /--ink-red: #c8664a/);
+  assert.match(css, /--ink-paper: #f5f7f3/);
+  assert.match(css, /--ink-red: #277b62/);
   assert.doesNotMatch(app, /5-Line Custom Icon/);
   assert.match(db, /library-page-scroll-content/);
   assert.match(db, /library-page-scroll-content/);
@@ -221,9 +221,8 @@ test('Android shell bundles web assets and keeps native runtime bridges intact',
   assert.match(updater, /raw\.githubusercontent\.com\/myothuonion-ui\/mt-eps-topik-releases\/main\/downloads/);
   assert.match(workflow, /5315a2e874836916956c0b15b8eb442e08c7bc1cea383a69945287f8b5e1dbd5/);
   assert.ok(fs.existsSync(path.join(root, 'android/app/test-signing.jks')), 'missing stable development signing key');
-  for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
-    assert.ok(fs.existsSync(path.join(root, `android/app/src/main/res/mipmap-${density}/ic_launcher.png`)), `missing ${density} launcher icon`);
-  }
+  assert.ok(fs.existsSync(path.join(root, 'android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml')), 'missing adaptive MT icon');
+  assert.ok(fs.existsSync(path.join(root, 'android/app/src/main/res/drawable-nodpi/mt_logo.png')), 'missing MT icon image');
 });
 
 test('Admin sessions remain refreshable and service-role secrets stay server-side', () => {
@@ -285,4 +284,5 @@ test('Telegram automation is multi-user, Vault-backed, chapter-aware, and server
   assert.match(publicMigration, /vault\.decrypted_secrets/);
   assert.match(publicMigration, /revoke all on function public\.telegram_get_user_connection_secret/);
 });
+
 
