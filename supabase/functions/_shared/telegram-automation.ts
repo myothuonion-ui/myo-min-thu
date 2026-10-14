@@ -1,5 +1,6 @@
 import { renderQuestionCardPng, renderQuestionCardSvg, renderStudioCardPngs } from './telegram-card.ts';
 import { normalizeStudioSettings, renderStudioPages, studioTextParts, type StudioSettings } from './studio-layout.ts';
+import { isTelegramBotToken, normalizeTelegramDestination, telegramTokenHash, TelegramConnectionError } from './telegram-connection.ts';
 
 const SUPABASE_URL = (Deno.env.get('SUPABASE_URL') || '').replace(/\/$/, '');
 const LEGACY_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -22,7 +23,7 @@ type CountMap = Record<QuestionType, number>;
 
 export const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-telegram-bot-token',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
 };
 
@@ -76,8 +77,18 @@ async function allProgressRows(path: string) {
 }
 
 export async function requireUser(req: Request): Promise<{ id: string; email: string } | Response> {
+  const botToken = (req.headers.get('x-telegram-bot-token') || '').trim();
+  if (botToken) {
+    if (!isTelegramBotToken(botToken)) return json({ error: 'Reconnect your Telegram bot and channel.' }, 401);
+    const hash = await telegramTokenHash(botToken);
+    const owners = await adminRest(`telegram_automation_owners?select=owner_id,bot_id&token_hash=eq.${hash}&limit=1`);
+    const owner = Array.isArray(owners) ? owners[0] : null;
+    if (!owner?.owner_id) return json({ error: 'Your bot connection has expired. Reconnect with the current BotFather token.' }, 401);
+    return { id: owner.owner_id, email: `bot-${owner.bot_id}` };
+  }
+  // Compatibility for installed older clients; new clients never use bank login.
   const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-  if (!token || !SUPABASE_URL || !ADMIN_KEY) return json({ error: 'Sign in to your account first.' }, 401);
+  if (!token || !SUPABASE_URL || !ADMIN_KEY) return json({ error: 'Connect your Telegram bot and channel first.' }, 401);
   const response = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
     headers: { apikey: ADMIN_KEY, Authorization: `Bearer ${token}` },
   });
@@ -366,71 +377,64 @@ export async function automationConfiguration(ownerId: string): Promise<Automati
     nvidiaKey,
     nvidiaModel,
     telegram: Boolean(telegramToken && telegramChatId),
-    gemini: Boolean(geminiKey),
-    nvidia: Boolean(nvidiaKey),
-    ready: Boolean(telegramToken && telegramChatId && geminiKey && nvidiaKey),
+    gemini: geminiKey.length >= 20,
+    nvidia: nvidiaKey.length >= 20,
+    ready: Boolean(telegramToken && telegramChatId && geminiKey.length >= 20 && nvidiaKey.length >= 20),
   };
 }
 
-async function validateGeminiKey(apiKey: string) {
-  const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', {
-    headers: { 'x-goog-api-key': apiKey },
-  });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({}));
-    throw new Error(cleanText(payload?.error?.message || `Gemini API key check failed (${response.status}).`, 500));
+export async function connectTelegramBot(input: any, previousOwnerId?: string) {
+  const previous = previousOwnerId ? await automationConfiguration(previousOwnerId) : null;
+  const telegramToken = cleanText(input?.botToken, 256) || previous?.telegramToken || '';
+  if (!isTelegramBotToken(telegramToken)) throw new TelegramConnectionError('Enter the Telegram Bot Token from BotFather.');
+  const telegramChatId = normalizeTelegramDestination(input?.chatId || previous?.telegramChatId);
+  let bot: any, chat: any, membership: any;
+  try {
+    bot = await telegramApi('getMe', telegramToken, {});
+    if (!bot?.is_bot || !Number.isSafeInteger(bot.id)) throw new Error('This token did not identify a Telegram bot.');
+    chat = await telegramApi('getChat', telegramToken, { chat_id: telegramChatId });
+    if (chat?.type !== 'channel' || !Number.isSafeInteger(chat.id) || chat.id >= 0) throw new Error('Choose a Telegram Channel, not a personal chat or group.');
+    membership = await telegramApi('getChatMember', telegramToken, { chat_id: chat.id, user_id: bot.id });
+  } catch (error: any) { throw new TelegramConnectionError(error?.message || 'Unable to check the bot and channel.'); }
+  if (!['administrator','creator'].includes(membership?.status) || membership?.can_post_messages === false) {
+    throw new TelegramConnectionError('Add this bot as a channel admin with permission to post, then connect again.');
   }
+  const owners = await adminRest(`telegram_automation_owners?select=owner_id&bot_id=eq.${bot.id}&limit=1`);
+  const owner = Array.isArray(owners) ? owners[0]?.owner_id : null;
+  const existing = owner ? await automationConfiguration(owner) : previous;
+  const geminiKey = cleanText(input?.geminiApiKey,256) || existing?.geminiKey || '';
+  const nvidiaKey = cleanText(input?.nvidiaApiKey,256) || existing?.nvidiaKey || '';
+  const nvidiaModel = cleanText(input?.nvidiaModel,128) || existing?.nvidiaModel || 'google/gemma-4-31b-it';
+  const ownerId = await adminRest('rpc/telegram_connect_bot', { method:'POST',body:JSON.stringify({
+    p_bot_id:bot.id,p_token_hash:await telegramTokenHash(telegramToken),
+    p_secret_payload:JSON.stringify({version:3,telegramToken,telegramChatId:String(chat.id),geminiKey,nvidiaKey,nvidiaModel}),
+    p_bot_username:bot.username ? `@${cleanText(bot.username,64)}` : null,
+    p_destination_label:chat.username ? `@${cleanText(chat.username,64)}` : String(chat.id),
+    p_channel_title:cleanText(chat.title || chat.username,160),p_legacy_owner_id:previousOwnerId || null,
+  }) });
+  if (typeof ownerId !== 'string' || !/^[0-9a-f-]{36}$/i.test(ownerId)) throw new Error('Unable to save the Telegram connection.');
+  return ownerId;
 }
 
-export async function saveUserAutomationConnection(ownerId: string, input: any) {
+export async function syncUserAutomationKeys(ownerId: string, input: any) {
   const existing = await automationConfiguration(ownerId);
-  const telegramToken = cleanText(input?.botToken, 256) || existing.telegramToken;
-  const telegramChatId = cleanText(input?.chatId, 128) || existing.telegramChatId;
-  const geminiKey = cleanText(input?.geminiApiKey, 256) || existing.geminiKey;
-  const nvidiaKey = cleanText(input?.nvidiaApiKey, 256) || existing.nvidiaKey;
-  const nvidiaModel = cleanText(input?.nvidiaModel, 128) || existing.nvidiaModel;
-  const name = cleanText(input?.name || 'My EPS Channel', 60) || 'My EPS Channel';
-
-  if (!/^\d{5,15}:[A-Za-z0-9_-]{20,}$/.test(telegramToken)) throw new Error('Enter a valid Telegram Bot Token from BotFather.');
-  if (!/^@[A-Za-z][A-Za-z0-9_]{4,31}$/.test(telegramChatId) && !/^-?\d{5,30}$/.test(telegramChatId)) {
-    throw new Error('Enter a channel @username or numeric channel ID such as -100….');
-  }
-  if (geminiKey.length < 20) throw new Error('Save a valid Gemini API key in API Keys settings first.');
-  if (nvidiaKey.length < 20 || !/^[\w./-]{3,128}$/.test(nvidiaModel)) throw new Error('Save a valid NVIDIA API key and model in API Keys settings first.');
-
-  const bot = await telegramApi('getMe', telegramToken, {});
-  const chat = await telegramApi('getChat', telegramToken, { chat_id: telegramChatId });
-  if (String(chat?.type || '') !== 'channel') throw new Error('Choose a Telegram Channel, not a personal chat or group.');
-  const membership = await telegramApi('getChatMember', telegramToken, { chat_id: telegramChatId, user_id: bot.id });
-  if (!['administrator', 'creator'].includes(String(membership?.status || '')) || membership?.can_post_messages === false) {
-    throw new Error('Add this bot as a Channel administrator with permission to post messages, then connect again.');
-  }
-  await validateGeminiKey(geminiKey);
-  const nvidiaCheck = await callNvidiaJson('Return exactly this JSON object: {"ok":true}', { ...existing, nvidiaKey, nvidiaModel });
-  if (nvidiaCheck?.ok !== true) throw new Error('NVIDIA reviewer model did not return the expected JSON response.');
-  await telegramApi('sendMessage', telegramToken, {
-    chat_id: telegramChatId,
-    text: '✅ MT EPS TOPIK Telegram automation is connected.',
-  });
-
-  await adminRest('rpc/telegram_store_user_connection', {
-    method: 'POST',
-    body: JSON.stringify({
-      p_owner_id: ownerId,
-      p_secret_payload: JSON.stringify({ version: 2, telegramToken, telegramChatId, geminiKey, nvidiaKey, nvidiaModel }),
-      p_name: name,
-      p_bot_username: bot?.username ? `@${cleanText(bot.username, 64)}` : null,
-      p_destination_label: safeDestination(telegramChatId),
-      p_channel_title: cleanText(chat?.title || chat?.username || '', 160) || null,
-    }),
-  });
-  await adminRest(`telegram_user_connections?owner_id=eq.${ownerId}`, {
-    method: 'PATCH', body: JSON.stringify({ nvidia_ready: true }),
-  });
-  return getUserConnection(ownerId);
+  if (!existing.telegram) throw new Error('Connect your Telegram bot and channel first.');
+  const geminiKey=cleanText(input?.geminiApiKey,256) || existing.geminiKey;
+  const nvidiaKey=cleanText(input?.nvidiaApiKey,256) || existing.nvidiaKey;
+  const nvidiaModel=cleanText(input?.nvidiaModel,128) || existing.nvidiaModel;
+  if (!/^[\w./-]{3,128}$/.test(nvidiaModel)) throw new Error('Choose a valid NVIDIA model in API Keys.');
+  if (geminiKey===existing.geminiKey && nvidiaKey===existing.nvidiaKey && nvidiaModel===existing.nvidiaModel) return;
+  const connection=await getUserConnection(ownerId);
+  await adminRest('rpc/telegram_store_user_connection',{method:'POST',body:JSON.stringify({
+    p_owner_id:ownerId,p_secret_payload:JSON.stringify({...existing,version:3,geminiKey,nvidiaKey,nvidiaModel}),
+    p_name:connection?.name,p_bot_username:connection?.bot_username,
+    p_destination_label:connection?.destination_label,p_channel_title:connection?.channel_title,
+  })});
+  await adminRest(`telegram_user_connections?owner_id=eq.${ownerId}`,{method:'PATCH',body:JSON.stringify({nvidia_ready:nvidiaKey.length>=20})});
 }
 
 export async function deleteUserAutomationConnection(ownerId: string) {
+  await adminRest(`telegram_automation_owners?owner_id=eq.${ownerId}`, { method:'PATCH',body:JSON.stringify({token_hash:null}) });
   await adminRest('rpc/telegram_delete_user_connection', {
     method: 'POST',
     body: JSON.stringify({ p_owner_id: ownerId }),
@@ -1290,7 +1294,7 @@ export async function processGenerationQueue(maxTasks = 3, onlyRunId?: string) {
       const schedule = liveSchedule && run ? { ...(run.schedule_snapshot || liveSchedule), paused: liveSchedule.paused } as ScheduleRecord : null;
       if (!schedule || !run) throw new Error('Queued schedule or run no longer exists.');
       const config = await automationConfiguration(schedule.owner_id);
-      if (!config.ready) throw new Error('Connect your Telegram bot and save both Gemini and NVIDIA API keys before running this schedule.');
+      if (!config.ready) throw new Error('Add Gemini and NVIDIA keys in API Keys to generate questions. Your Telegram connection stays saved.');
       const plan = task.plan as ChapterPlan;
       const questions = await generateChapterQuestions(schedule, plan, config);
       generated = questions.length;
@@ -1389,7 +1393,7 @@ export async function publishDuePosts(maxItems = 20, onlyRunId?: string) {
       const question = Array.isArray(questionRows) ? questionRows[0] : null;
       if (!schedule || !question?.content_payload) throw new Error('Queued question or schedule no longer exists.');
       const config = await automationConfiguration(schedule.owner_id);
-      if (!config.ready) throw new Error('Telegram or Gemini connection is unavailable.');
+      if (!config.telegram) throw new Error('Your Telegram bot connection is unavailable.');
       const item = (currentItem.content_override || question.content_payload) as GeneratedQuestion;
       const outputMode = ['template', 'quiz', 'text'].includes(currentItem.output_mode)
         ? currentItem.output_mode as 'template' | 'quiz' | 'text'

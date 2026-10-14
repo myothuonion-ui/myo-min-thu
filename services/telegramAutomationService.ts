@@ -1,8 +1,9 @@
 import {
   CONTENT_BANK_FUNCTION_URL,
   CONTENT_BANK_PUBLISHABLE_KEY,
-  getContentAdminAccessToken,
 } from './supabaseAdminAuthService';
+import { getProviderSettings } from './appSettingsService';
+import { isTelegramBotToken, normalizeTelegramDestination } from '../supabase/functions/_shared/telegram-connection';
 import { defaultStudioSettings, type StudioQuestion, type StudioSettings } from '../supabase/functions/_shared/studio-layout';
 
 export const TELEGRAM_QUESTION_TYPES = ['vocab', 'grammar', 'blank', 'reading', 'listening'] as const;
@@ -106,15 +107,25 @@ export interface TelegramAutomationDashboard {
 }
 
 export interface SaveTelegramConnectionInput {
-  name: string;
+  name?: string;
   botToken: string;
   chatId: string;
-  geminiApiKey: string;
-  nvidiaApiKey: string;
-  nvidiaModel: string;
+  geminiApiKey?: string;
+  nvidiaApiKey?: string;
+  nvidiaModel?: string;
 }
 
 const AUTOMATION_FUNCTION_URL = CONTENT_BANK_FUNCTION_URL.replace(/\/save-draft$/, '/telegram-automation');
+const BOT_STORAGE_KEY = 'eps_telegram_bot_token';
+
+export function getSavedTelegramBotToken(): string {
+  try { return localStorage.getItem(BOT_STORAGE_KEY) || ''; } catch { return ''; }
+}
+function connectionChanged() { window.dispatchEvent(new CustomEvent('topik:telegram-connection-changed')); }
+
+function emptyDashboard(): TelegramAutomationDashboard {
+  return { configured:{telegram:false,gemini:false,nvidia:false,ready:false},destination:null,connection:null,schedules:[],recentRuns:[],queuedPosts:[] };
+}
 
 export function createDefaultChapterPlan(chapter = 1): TelegramChapterPlan {
   return {
@@ -160,37 +171,51 @@ export function createDefaultTelegramSchedule(): TelegramSchedule {
 }
 
 async function callAutomation<T>(method: 'GET' | 'POST', body?: Record<string, unknown>): Promise<T> {
-  const token = await getContentAdminAccessToken();
-  if (!token) throw new Error('Sign in to your account first. Every user keeps a separate Telegram connection.');
+  const token = getSavedTelegramBotToken();
+  const connecting = body?.action === 'save_connection';
+  if (!token && !connecting) throw new Error('Connect your Telegram bot and channel first.');
+  if (body && ['save_schedule','preview_schedule','run_now','edit_post'].includes(String(body.action))) {
+    const {geminiApiKey,glmApiKey,nvidiaModel}=getProviderSettings();
+    body={...body,providerKeys:{geminiApiKey,nvidiaApiKey:glmApiKey,nvidiaModel}};
+  }
 
   const response = await fetch(AUTOMATION_FUNCTION_URL, {
     method,
     headers: {
       apikey: CONTENT_BANK_PUBLISHABLE_KEY,
-      Authorization: `Bearer ${token}`,
+      ...(token ? { 'x-telegram-bot-token': token } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data?.error || `Telegram automation request failed (${response.status}).`);
+  if (!response.ok) {
+    if (response.status===401 && !connecting) { localStorage.removeItem(BOT_STORAGE_KEY); connectionChanged(); }
+    throw new Error(data?.error || `Telegram automation request failed (${response.status}).`);
+  }
   return data as T;
 }
 
 export async function getTelegramAutomationDashboard(): Promise<TelegramAutomationDashboard> {
+  if (!getSavedTelegramBotToken()) return emptyDashboard();
   return callAutomation<TelegramAutomationDashboard>('GET');
 }
 
 export async function saveTelegramConnection(input: SaveTelegramConnectionInput): Promise<TelegramAutomationDashboard> {
+  const botToken=input.botToken.trim() || getSavedTelegramBotToken();
+  if (!isTelegramBotToken(botToken)) throw new Error('Enter the Telegram Bot Token from BotFather.');
+  const connection={...input,botToken,chatId:input.chatId.trim() ? normalizeTelegramDestination(input.chatId) : ''};
   const data = await callAutomation<{ dashboard: TelegramAutomationDashboard }>('POST', {
     action: 'save_connection',
-    connection: input,
+    connection,
   });
+  localStorage.setItem(BOT_STORAGE_KEY,botToken);connectionChanged();
   return data.dashboard;
 }
 
 export async function disconnectTelegramConnection(): Promise<void> {
   await callAutomation('POST', { action: 'disconnect_connection' });
+  localStorage.removeItem(BOT_STORAGE_KEY);connectionChanged();
 }
 
 export async function saveTelegramSchedule(schedule: TelegramSchedule): Promise<TelegramSchedule> {

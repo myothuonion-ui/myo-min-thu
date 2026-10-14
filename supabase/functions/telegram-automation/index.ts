@@ -18,12 +18,14 @@ import {
   reviewEditedStudioQuestion,
   validateStudioEditInput,
   runToClient,
-  saveUserAutomationConnection,
+  connectTelegramBot,
+  syncUserAutomationKeys,
   scheduleToClient,
   sendTelegramTestMessage,
   type ScheduleRecord,
 } from '../_shared/telegram-automation.ts';
 import { normalizeStudioSettings } from '../_shared/studio-layout.ts';
+import { TelegramConnectionError } from '../_shared/telegram-connection.ts';
 
 async function getOwnedSchedule(id: string, ownerId: string): Promise<ScheduleRecord | null> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
@@ -113,12 +115,28 @@ Deno.serve(async (req: Request) => {
   if (!['GET', 'POST'].includes(req.method)) return json({ error: 'Method not allowed.' }, 405);
 
   try {
+    const body = req.method === 'POST' ? await req.json().catch(() => ({})) : {};
+    const action = String(body?.action || '');
+    // Bootstrap verifies the bot and its channel admin rights before any write.
+    if (req.method === 'POST' && action === 'save_connection') {
+      let previousOwnerId: string | undefined;
+      if (req.headers.get('Authorization') || req.headers.get('x-telegram-bot-token')) {
+        const previous = await requireUser(req);
+        if (!(previous instanceof Response)) previousOwnerId=previous.id;
+      }
+      try {
+        const ownerId=await connectTelegramBot(body.connection || {},previousOwnerId);
+        return json({ok:true,dashboard:await dashboard(ownerId)});
+      } catch (error: any) {
+        if (error instanceof TelegramConnectionError) return json({error:error.message},400);
+        throw error;
+      }
+    }
     const user = await requireUser(req);
     if (user instanceof Response) return user;
+    if (!req.headers.get('x-telegram-bot-token')) await adminRest('telegram_automation_owners?on_conflict=owner_id',{method:'POST',headers:{Prefer:'resolution=ignore-duplicates'},body:JSON.stringify({owner_id:user.id})});
     if (req.method === 'GET') return json(await dashboard(user.id));
-
-    const body = await req.json().catch(() => ({}));
-    const action = String(body?.action || '');
+    if (body.providerKeys && ['save_schedule','preview_schedule','run_now','edit_post'].includes(action)) await syncUserAutomationKeys(user.id,body.providerKeys);
 
     if (action === 'save_controls') {
       const controls = body?.controls || {};
@@ -186,11 +204,6 @@ Deno.serve(async (req: Request) => {
         }
       })());
       return json({ ok: true, reviewing: true }, 202);
-    }
-
-    if (action === 'save_connection') {
-      await saveUserAutomationConnection(user.id, body?.connection || {});
-      return json({ ok: true, dashboard: await dashboard(user.id) });
     }
 
     if (action === 'disconnect_connection') {

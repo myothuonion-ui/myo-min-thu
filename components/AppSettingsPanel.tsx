@@ -20,7 +20,6 @@ import {
   getCachedAdminEmail,
   signInContentAdmin,
   signOutContentAdmin,
-  signUpContentAdmin,
 } from '../services/supabaseAdminAuthService';
 import {
   getProviderSettings,
@@ -124,8 +123,8 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
 
   const accountLabel = useMemo(() => {
     if (status?.authorized) return 'Signed in · Content admin';
-    if (status?.authenticated) return 'Signed in · Telegram ready';
-    return 'Not signed in';
+    if (status?.authenticated) return 'Signed in · Database access';
+    return 'Content database · Not signed in';
   }, [status]);
   const groupedNvidiaModels = useMemo(() => groupNvidiaModels(Array.from(new Set([nvidiaModel, ...nvidiaModels])).filter(Boolean)), [nvidiaModel, nvidiaModels]);
 
@@ -245,30 +244,9 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
       setPassword('');
       await refreshStatus();
       window.dispatchEvent(new CustomEvent('topik:admin-auth-changed'));
-      setMessage('Account connected. Telegram automation is ready to configure.');
+      setMessage('Content database connected.');
     } catch (error: any) {
       setMessage(error?.message || 'Sign in failed.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleSignUp = async () => {
-    if (authBusy) return;
-    setAuthBusy(true);
-    setMessage(null);
-    try {
-      const result = await signUpContentAdmin(email, password);
-      setPassword('');
-      if (result.needsEmailConfirmation) {
-        setMessage('Account created. Confirm the email, then come back and Sign In.');
-      } else {
-        await refreshStatus();
-        window.dispatchEvent(new CustomEvent('topik:admin-auth-changed'));
-        setMessage('Account created and connected. You can now configure Telegram automation.');
-      }
-    } catch (error: any) {
-      setMessage(error?.message || 'Sign up failed.');
     } finally {
       setAuthBusy(false);
     }
@@ -305,7 +283,7 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="text-xl font-black text-slate-900">Settings</div>
-                  <div className="text-xs font-semibold text-slate-500">Account, Telegram automation, API keys, voices and watermark</div>
+                  <div className="text-xs font-semibold text-slate-500">Database, API keys, voices and watermark</div>
                 </div>
                 <div className="flex items-center gap-2">
                   <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-updates'))} className="rounded-xl border border-slate-200 bg-white p-2 text-slate-600" aria-label="App updates" title="App updates">
@@ -319,7 +297,7 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
 
               <div className="mt-4 grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1 sm:gap-2">
                 {([
-                  ['account', 'Account', UserCircleIcon],
+                  ['account', 'Database', UserCircleIcon],
                   ['telegram', 'Telegram', PaperAirplaneIcon],
                   ['api', 'API Keys', KeyIcon],
                   ['audio', 'Voices', SpeakerWaveIcon],
@@ -329,7 +307,7 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                     key={id}
                     type="button"
                     onClick={() => { setSection(id); setMessage(null); }}
-                    className={`flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-xs font-extrabold ${section === id ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500'}`}
+                    className={`flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-2 text-[10px] font-extrabold sm:flex-row sm:px-2 sm:text-xs ${section === id ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500'}`}
                   >
                     <Icon className="h-4 w-4" /> {label}
                   </button>
@@ -349,7 +327,7 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                     {status?.authenticated && (
                       <>
                         <div className="mt-2 text-xs font-semibold leading-relaxed text-slate-600">
-                          Personal Telegram automation is available to every signed-in account. Content Bank editing still requires admin permission.
+                          This sign-in manages the connected Content Bank. Editing requires database admin permission.
                         </div>
                         <button type="button" onClick={handleSignOut} className="mt-3 rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs font-extrabold text-emerald-700">Sign Out</button>
                       </>
@@ -359,19 +337,18 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                   {!status?.authenticated && (
                     <div className="space-y-3">
                       <div>
-                        <label className="mb-1 block text-xs font-extrabold text-slate-600">Email</label>
-                        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" placeholder="your@email.com" className={inputClass} />
+                        <label htmlFor="content-bank-email" className="mb-1 block text-xs font-extrabold text-slate-600">Email</label>
+                        <input id="content-bank-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" placeholder="your@email.com" className={inputClass} />
                       </div>
                       <div>
-                        <label className="mb-1 block text-xs font-extrabold text-slate-600">Password</label>
-                        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" placeholder="Minimum 8 characters" className={inputClass} />
+                        <label htmlFor="content-bank-password" className="mb-1 block text-xs font-extrabold text-slate-600">Password</label>
+                        <input id="content-bank-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" placeholder="Minimum 8 characters" className={inputClass} />
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div>
                         <button type="button" onClick={handleSignIn} disabled={authBusy} className="rounded-xl bg-slate-900 px-4 py-3 text-sm font-extrabold text-white disabled:opacity-50">Sign In</button>
-                        <button type="button" onClick={handleSignUp} disabled={authBusy} className="rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-extrabold text-slate-700 disabled:opacity-50">First-time Sign Up</button>
                       </div>
                       <div className="rounded-xl bg-indigo-50 p-3 text-xs font-semibold leading-relaxed text-indigo-800">
-                        Any signed-in account can use its own Telegram bot and channel. Content Bank editing tools need separate admin permission. Your password stays in Supabase Auth.
+                        Use the email and password for your connected content database. Telegram connects separately in Auto with its bot token and channel link or ID.
                       </div>
                     </div>
                   )}

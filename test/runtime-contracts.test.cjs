@@ -247,8 +247,9 @@ test('Telegram automation is multi-user, Vault-backed, chapter-aware, and server
 
   assert.match(settings, /TelegramAutomationPanel/);
   assert.match(panel, /Bot Token/);
-  assert.match(panel, /Channel username or ID/);
-  assert.match(panel, /Ready from API Keys settings/);
+  assert.match(panel, /Channel link or ID/);
+  assert.match(service, /getSavedTelegramBotToken/);
+  assert.doesNotMatch(service, /getContentAdminAccessToken/);
   assert.match(panel, /Sequential rotation/);
   assert.match(panel, /Random chapters/);
   assert.match(panel, /Apply template to all selected chapters/);
