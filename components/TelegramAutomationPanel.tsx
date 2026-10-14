@@ -102,7 +102,6 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
   const [message, setMessage] = useState<string | null>(null);
   const [rangeFrom, setRangeFrom] = useState('1');
   const [rangeTo, setRangeTo] = useState('5');
-  const [connectionName, setConnectionName] = useState('My EPS Channel');
   const [botToken, setBotToken] = useState('');
   const [chatId, setChatId] = useState('');
   const [showBotToken, setShowBotToken] = useState(false);
@@ -115,7 +114,6 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
     try {
       const next = await getTelegramAutomationDashboard();
       setDashboard(next);
-      if (next.connection?.name) setConnectionName(next.connection.name);
       const selected = next.schedules.find((item) => item.id === selectId);
       if (selected) setDraft(selected);
     } catch (error: any) {
@@ -241,22 +239,13 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
       return;
     }
     if (!dashboard?.connection && !chatId.trim()) {
-      setMessage('Enter a Telegram channel @username or -100… channel ID.');
-      return;
-    }
-    if (!dashboard?.connection?.geminiReady && !geminiApiKey) {
-      setMessage('Save your Gemini API key in the API Keys tab first. Telegram reuses that key.');
-      return;
-    }
-    if (!dashboard?.connection?.nvidiaReady && !nvidiaApiKey) {
-      setMessage('Save your NVIDIA API key in API Keys first. It is needed for the independent question review.');
+      setMessage('Enter a Telegram channel link, @username or -100… ID.');
       return;
     }
     setBusy('connect');
-    setMessage('Checking the channel, Gemini key, and NVIDIA reviewer…');
+    setMessage('Checking the bot and channel admin permission…');
     try {
       const next = await saveTelegramConnection({
-        name: connectionName,
         botToken,
         chatId,
         geminiApiKey,
@@ -267,7 +256,7 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
       setBotToken('');
       setChatId('');
       setShowBotToken(false);
-      setMessage('Connection saved securely. A test message was sent to the Telegram channel.');
+      setMessage('Bot and channel connected. You can send a test with the button below.');
     } catch (error: any) {
       setMessage(error?.message || 'Telegram connection failed.');
     } finally {
@@ -360,15 +349,15 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
 
   return (
     <div className="space-y-5">
-      <div hidden={section === 'plan'} className={`rounded-2xl border p-4 ${dashboard?.configured.ready ? 'border-emerald-200 bg-emerald-50' : 'border-sky-200 bg-sky-50'}`}>
+      <div hidden={section === 'plan'} className={`rounded-2xl border p-4 ${dashboard?.configured.telegram ? 'border-emerald-200 bg-emerald-50' : 'border-sky-200 bg-sky-50'}`}>
         <div className="flex items-start gap-3">
-          {dashboard?.configured.ready ? <CheckCircleIcon className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600" /> : <PaperAirplaneIcon className="mt-0.5 h-6 w-6 shrink-0 text-sky-600" />}
+          {dashboard?.configured.telegram ? <CheckCircleIcon className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600" /> : <PaperAirplaneIcon className="mt-0.5 h-6 w-6 shrink-0 text-sky-600" />}
           <div className="min-w-0 flex-1">
-            <div className="font-black text-slate-950">{dashboard?.configured.ready ? 'Your Telegram connection is ready' : 'Connect your Telegram channel'}</div>
+            <div className="font-black text-slate-950">{dashboard?.configured.telegram ? 'Your Telegram connection is ready' : 'Connect your Telegram channel'}</div>
             <div className="mt-1 text-xs font-semibold leading-relaxed text-slate-600">
-              {dashboard?.configured.ready
+              {dashboard?.configured.telegram
                 ? `${connection?.botUsername || 'Bot'} → ${connection?.destination || 'channel'}${connection?.channelTitle ? ` · ${connection.channelTitle}` : ''}`
-                : 'Each signed-in user connects their own bot and channel. Credentials are encrypted in Supabase Vault.'}
+                : 'Paste the bot token and channel link or ID. Add the bot as a channel admin with permission to post.'}
             </div>
           </div>
           <button type="button" onClick={() => void refresh(draft.id)} disabled={busy === 'refresh'} className="rounded-xl border border-slate-200 bg-white p-2 text-slate-600 disabled:opacity-50" aria-label="Refresh Telegram status">
@@ -377,7 +366,6 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
         </div>
 
         <div className="mt-4 space-y-3 rounded-2xl border border-white/80 bg-white/80 p-3">
-          <label className="block"><span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-500">Connection name</span><input value={connectionName} maxLength={60} onChange={(event) => setConnectionName(event.target.value)} placeholder="My EPS Channel" className={inputClass} /></label>
           <label className="block">
             <span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-500">Bot Token</span>
             <div className="relative">
@@ -385,17 +373,12 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
               <button type="button" onClick={() => setShowBotToken((value) => !value)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" aria-label={showBotToken ? 'Hide token' : 'Show token'}>{showBotToken ? <EyeSlashIcon className="h-5 w-5" /> : <EyeIcon className="h-5 w-5" />}</button>
             </div>
           </label>
-          <label className="block"><span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-500">Channel username or ID</span><input value={chatId} maxLength={128} onChange={(event) => setChatId(event.target.value)} placeholder={connection ? 'Leave blank to keep the current channel' : '@channelname or -100…'} className={inputClass} autoComplete="off" /></label>
-          <div className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 ${geminiAvailable || connection?.geminiReady ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>
-            <div><div className="text-xs font-black">Gemini API key</div><div className="text-[10px] font-semibold">{geminiAvailable ? 'Ready from API Keys settings' : connection?.geminiReady ? 'Encrypted server copy is ready' : 'Missing — add it in API Keys'}</div></div>
-            <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'api' }))} className="flex items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 text-[10px] font-black text-indigo-700"><KeyIcon className="h-4 w-4" /> API Keys</button>
-          </div>
-          <div className={`rounded-xl px-3 py-2.5 text-xs font-black ${nvidiaAvailable || connection?.nvidiaReady ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}>NVIDIA reviewer: {nvidiaAvailable ? 'Ready from API Keys' : connection?.nvidiaReady ? 'Encrypted server copy is ready' : 'Missing — add it in API Keys'}</div>
-          <button type="button" onClick={connect} disabled={busy === 'connect'} className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 text-xs font-extrabold text-white disabled:bg-slate-300"><CheckCircleIcon className="h-4 w-4" /> {busy === 'connect' ? 'Testing and saving…' : connection ? 'Test & update connection' : 'Test & save connection'}</button>
-          <div className="text-[10px] font-semibold leading-relaxed text-slate-500">Add the bot as a Channel administrator. Gemini and NVIDIA keys are encrypted for closed-app generation and review.</div>
+          <label className="block"><span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-500">Channel link or ID</span><input value={chatId} maxLength={512} onChange={(event) => setChatId(event.target.value)} placeholder={connection ? 'Leave blank to keep the current channel' : 'https://t.me/channelname or -100…'} className={inputClass} autoComplete="off" /></label>
+          <button type="button" onClick={connect} disabled={busy === 'connect'} className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 text-xs font-extrabold text-white disabled:bg-slate-300"><CheckCircleIcon className="h-4 w-4" /> {busy === 'connect' ? 'Connecting…' : connection ? 'Update connection' : 'Connect Telegram'}</button>
+          <div className="text-[10px] font-semibold leading-relaxed text-slate-500">Only the bot token and channel are needed to connect. Gemini/NVIDIA keys are used later when generating questions.</div>
         </div>
 
-        {dashboard?.configured.ready && (
+        {dashboard?.configured.telegram && (
           <div className="mt-3 grid grid-cols-2 gap-2">
             <button type="button" onClick={testConnection} disabled={busy === 'test'} className="flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-extrabold text-white disabled:bg-slate-300"><PaperAirplaneIcon className="h-4 w-4" /> {busy === 'test' ? 'Sending…' : 'Send test'}</button>
             <button type="button" onClick={disconnect} disabled={busy === 'disconnect'} className="rounded-xl border border-rose-200 bg-white px-3 py-2.5 text-xs font-extrabold text-rose-700 disabled:opacity-50">Disconnect</button>
@@ -404,6 +387,7 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
       </div>
 
       <div hidden={section === 'connection'} className="space-y-5">
+      {!(geminiAvailable || dashboard?.connection?.geminiReady) || !(nvidiaAvailable || dashboard?.connection?.nvidiaReady) ? <div className="rounded-xl bg-amber-50 p-3 text-xs leading-6 text-amber-900">Add Gemini and NVIDIA keys when you are ready to generate questions.<button type="button" className="ml-2 inline-flex items-center gap-1 font-bold" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', {detail:'api'}))}><KeyIcon className="h-4 w-4" />API Keys</button></div> : null}
       {(dashboard?.schedules.length || 0) > 0 && (
         <div>
           <div className="mb-2 text-xs font-black uppercase tracking-wider text-slate-500">Saved schedules</div>
@@ -505,12 +489,12 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
 
       <div className="grid grid-cols-2 gap-2">
         <button type="button" onClick={save} disabled={busy === 'save' || totalQuestions < 1 || draft.chapterPlans.length < 1 || draft.daysOfWeek.length < 1} className="rounded-xl bg-slate-950 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300">{busy === 'save' ? 'Saving…' : 'Save schedule'}</button>
-        <button type="button" onClick={() => void runNow(draft.id)} disabled={!draft.id || !dashboard?.configured.ready || busy === `run:${draft.id}`} className="flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300"><PlayIcon className="h-4 w-4" /> {busy === `run:${draft.id}` ? 'Starting…' : 'Generate preview'}</button>
+        <button type="button" onClick={() => void runNow(draft.id)} disabled={!draft.id || !dashboard?.configured.telegram || busy === `run:${draft.id}`} className="flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300"><PlayIcon className="h-4 w-4" /> {busy === `run:${draft.id}` ? 'Starting…' : 'Generate preview'}</button>
       </div>
       {draft.id && <button type="button" onClick={() => void removeSchedule(draft.id)} disabled={busy === `delete:${draft.id}`} className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-white px-4 py-2.5 text-xs font-extrabold text-rose-700"><TrashIcon className="h-4 w-4" /> Delete schedule</button>}
       </div>
       {message && <div className={`rounded-xl p-3 text-xs font-bold leading-relaxed ${/fail|error|required|unable|missing|enter|first/i.test(message) ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}`}>{message}</div>}
-      <div className="flex items-start gap-2 rounded-xl bg-slate-100 p-3 text-[11px] font-semibold leading-relaxed text-slate-600"><ClockIcon className="mt-0.5 h-4 w-4 shrink-0" /> Scheduled times follow the chosen timezone. Duplicate questions are skipped, and every run records sent, skipped, and failed counts.</div>
+      <div hidden={section==='connection'} className="flex items-start gap-2 rounded-xl bg-slate-100 p-3 text-[11px] font-semibold leading-relaxed text-slate-600"><ClockIcon className="mt-0.5 h-4 w-4 shrink-0" /> Scheduled times follow the chosen timezone. Duplicate questions are skipped, and every run records sent, skipped, and failed counts.</div>
     </div>
   );
 };

@@ -14,13 +14,14 @@ const cache = fs.mkdtempSync(path.join(rootPath, 'node_modules/.cache/telegram-u
 const bundle = path.join(cache, 'panel.cjs');
 require('esbuild').buildSync({ entryPoints: [path.join(rootPath, 'components/TelegramAutomationPanel.tsx')], outfile: bundle, bundle: true, platform: 'node', format: 'cjs', external: ['react'], logLevel: 'silent' });
 const { TelegramAutomationPanel } = require(bundle);
+localStorage.setItem('eps_telegram_bot_token','123456:abcdefghijklmnopqrstuvwxyz123456789');
 localStorage.setItem('eps_content_bank_admin_session', JSON.stringify({ access_token: 'fake_test_token', refresh_token: 'fake_refresh', expires_at: Date.now() + 3600000 }));
 const originalFetch = globalThis.fetch;
 let saved;
 globalThis.fetch = async (_url, init = {}) => {
   const body = init.body ? JSON.parse(init.body) : null;
   if (body?.action === 'save_schedule') { saved = body.schedule; return new Response(JSON.stringify({ schedule: { ...saved, id: 'test-schedule' } })); }
-  return new Response(JSON.stringify({ configured: { ready: true }, connection: null, schedules: saved ? [{ ...saved,id:'test-schedule' }] : [], recentRuns: [], queuedPosts: [] }));
+  return new Response(JSON.stringify({ configured: {telegram:true,gemini:true,nvidia:true,ready:true}, connection: null, schedules: saved ? [{ ...saved,id:'test-schedule' }] : [], recentRuns: [], queuedPosts: [] }));
 };
 const root = createRoot(document.getElementById('root'));
 const labels = (text, scope = document) => [...scope.querySelectorAll('label')].filter((label) => label.textContent.trim().startsWith(text));

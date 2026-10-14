@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { getTelegramAutomationDashboard, saveStudioControls, pauseStudioSchedule, publishStudioRun, editStudioPost, holdStudioPost, type TelegramAutomationDashboard } from '../services/telegramAutomationService';
+import { getTelegramAutomationDashboard, getSavedTelegramBotToken, saveStudioControls, pauseStudioSchedule, publishStudioRun, editStudioPost, holdStudioPost, type TelegramAutomationDashboard } from '../services/telegramAutomationService';
 import { TYPE_NAMES, normalizeStudioSettings } from '../supabase/functions/_shared/studio-layout';
 import { TelegramAutomationPanel } from './TelegramAutomationPanel';
 import { StudioCardPreview, TelegramStudioCardEditor } from './TelegramStudioCardEditor';
@@ -20,7 +20,7 @@ export function studioTimeToIso(local: string, timezone: string) {
 }
 
 export const TelegramStudioWorkspace: React.FC = () => {
-  const [tab,setTab] = useState<'plans'|'queue'|'preview'|'channel'>('plans');
+  const [tab,setTab] = useState<'plans'|'queue'|'preview'|'channel'>(()=>getSavedTelegramBotToken() ? 'plans':'channel');
   const [data,setData] = useState<TelegramAutomationDashboard | null>(null);
   const [controls,setControls] = useState(defaultControls);
   const [controlsDirty,setControlsDirty] = useState(false);
@@ -36,6 +36,7 @@ export const TelegramStudioWorkspace: React.FC = () => {
     try { setData(await getTelegramAutomationDashboard()); }
     catch(error:any) { setMessage(error.message); }
   },[]);
+  useEffect(()=>{const changed=()=>void refresh();window.addEventListener('topik:telegram-connection-changed',changed);return()=>window.removeEventListener('topik:telegram-connection-changed',changed);},[refresh]);
   useEffect(()=>{void refresh();const timer=window.setInterval(()=>void refresh(),10_000);return()=>window.clearInterval(timer);},[refresh]);
   useEffect(()=>{if(data?.controls && !controlsDirty) {setControls(data.controls);setLimitText(String(data.controls.dailyLimit));}},[data?.controls,controlsDirty]);
   useEffect(()=>{setStartAt(localStudioTime(new Date(Date.now()+10*60_000),controls.timezone));},[controls.timezone]);
@@ -61,7 +62,7 @@ export const TelegramStudioWorkspace: React.FC = () => {
   return <div className="studio-workspace-page"><div className="telegram-studio w-full max-w-6xl space-y-5" aria-label="Telegram Studio">
     <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="studio-eyebrow">AUTOMATION WORKSPACE</p><h1 className="mt-1 text-3xl font-bold tracking-tight text-slate-900">Telegram Studio</h1><p className="mt-2 text-sm text-slate-500">Plan, review and publish your Korean practice.</p></div><button type="button" className="studio-secondary" disabled={Boolean(busy)} onClick={()=>void refresh()}>Refresh</button></div>
     <div className="grid grid-cols-3 gap-2"><div className="studio-stat"><b>{statusCount('draft')}</b><span>Preview drafts</span></div><div className="studio-stat"><b>{statusCount('queued')}</b><span>In queue</span></div><div className="studio-stat"><b>{statusCount('held')}</b><span>On hold</span></div></div>
-    <section className="studio-panel">
+    <section hidden={!data?.configured.telegram} className="studio-panel">
       <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-sm font-bold">{controls.paused?'Studio is paused':'Daily publishing controls'}</h2><p className="mt-1 text-xs leading-6 text-slate-500">One question counts once, including an album. The daily limit covers all your plans.</p></div><button type="button" className={controls.paused?'studio-primary':'studio-secondary'} disabled={Boolean(busy)} onClick={()=>void saveControls(!controls.paused)}>{controls.paused?'Resume Studio':'Pause Studio'}</button></div>
       <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
         <label className="studio-field">Daily question limit<input aria-label="Daily question limit" className="studio-input" inputMode="numeric" value={limitText} onChange={(e)=>{setLimitText(e.target.value.replace(/\D/g,''));setControlsDirty(true);}} /></label>
@@ -70,7 +71,6 @@ export const TelegramStudioWorkspace: React.FC = () => {
       </div>
     </section>
     <nav className="studio-tabs" aria-label="Telegram Studio sections">{(['plans','queue','preview','channel'] as const).map((id)=><button type="button" aria-current={tab===id?'page':undefined} className={tab===id?'is-active':''} key={id} onClick={()=>{setTab(id);void refresh();}}>{id==='channel'?'Connection':id[0].toUpperCase()+id.slice(1)}</button>)}</nav>
-    {!data && <div className="studio-panel"><p className="text-sm text-slate-600">Sign in to your account in Settings, then connect your own Telegram bot and channel.</p><button className="studio-secondary mt-3" type="button" onClick={()=>window.dispatchEvent(new CustomEvent('topik:open-settings'))}>Open Settings</button></div>}
     <section hidden={tab!=='plans'} className="studio-panel"><TelegramAutomationPanel section="plan" onPreview={()=>{setTab('preview');void refresh();}} /></section>
     <section hidden={tab!=='channel'} className="studio-panel"><TelegramAutomationPanel section="connection" /></section>
     {(tab==='queue'||tab==='preview') && <section className="space-y-4">
@@ -88,7 +88,7 @@ export const TelegramStudioWorkspace: React.FC = () => {
       </article>)}</div>
       {selectedRun && <div className="studio-panel"><h3 className="text-sm font-bold">{tab==='preview'?'Publish reviewed questions':'Reschedule unsent questions'}</h3><p className="mt-1 text-xs leading-6 text-slate-500">Draft and held questions are queued together in order. Already sent questions stay in history.</p><div className="mt-3 grid gap-3 sm:grid-cols-2"><label className="studio-field">Start time · {controls.timezone}<input aria-label="Publish start time" type="datetime-local" className="studio-input" value={startAt} onChange={(e)=>setStartAt(e.target.value)} /></label><label className="studio-field">Minutes between questions<input aria-label="Publication interval" inputMode="numeric" className="studio-input" value={interval} onChange={(e)=>setIntervalText(e.target.value.replace(/\D/g,''))} /></label></div><button type="button" className="studio-primary mt-4 w-full" disabled={!canPublish||Boolean(busy)} onClick={()=>void act('publish',async()=>{await publishStudioRun(runId,studioTimeToIso(startAt,controls.timezone),Number(interval));setTab('queue');},'Questions queued. Check the listed times before they are published.')}>{busy==='publish'?'Queuing…':tab==='preview'?'Publish to queue':'Reschedule to queue'}</button></div>}
     </section>}
-    <section className="studio-panel"><h3 className="text-sm font-bold">Saved plans</h3><div className="mt-3 space-y-2">{data?.schedules.map((schedule)=><div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 p-3" key={schedule.id}><div className="min-w-0"><p className="truncate text-sm font-semibold">{schedule.name}</p><p className="mt-1 text-xs text-slate-500">{schedule.paused?'Paused':schedule.enabled?'Scheduled auto':'Preview only'} · {schedule.postTimes.join(', ')} · {schedule.timezone}</p></div><button type="button" className="studio-secondary shrink-0" disabled={Boolean(busy)} onClick={()=>void act(`pause:${schedule.id}`,()=>pauseStudioSchedule(schedule.id!,!schedule.paused),schedule.paused?'Plan resumed. Review held posts and choose new times.':'Plan paused, including generation and queue.')}>{schedule.paused?'Resume':'Pause'}</button></div>)}</div></section>
+    <section hidden={tab==='channel'} className="studio-panel"><h3 className="text-sm font-bold">Saved plans</h3><div className="mt-3 space-y-2">{data?.schedules.map((schedule)=><div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 p-3" key={schedule.id}><div className="min-w-0"><p className="truncate text-sm font-semibold">{schedule.name}</p><p className="mt-1 text-xs text-slate-500">{schedule.paused?'Paused':schedule.enabled?'Scheduled auto':'Preview only'} · {schedule.postTimes.join(', ')} · {schedule.timezone}</p></div><button type="button" className="studio-secondary shrink-0" disabled={Boolean(busy)} onClick={()=>void act(`pause:${schedule.id}`,()=>pauseStudioSchedule(schedule.id!,!schedule.paused),schedule.paused?'Plan resumed. Review held posts and choose new times.':'Plan paused, including generation and queue.')}>{schedule.paused?'Resume':'Pause'}</button></div>)}</div></section>
     {message && <p role="status" className="studio-panel text-sm leading-7">{message}</p>}
     {edit?.content && <TelegramStudioCardEditor key={edit.id} post={edit} fallbackSettings={data?.schedules.find((s)=>s.id===edit.scheduleId)?.studioSettings} onClose={()=>setEdit(null)} onSave={async(content,settings,mode)=>{await editStudioPost(edit.id,edit.revision || 0,content,settings,mode);setEdit(null);setMessage('AI QA is running. This question is held while the text, image and audio are checked.');await refresh();}} />}
     {peek?.content && <div className="studio-modal-layer fixed inset-0 z-[100] overflow-y-auto bg-slate-950/50 p-4" role="dialog" aria-modal="true" aria-label="Post preview"><div className="studio-modal-panel mx-auto max-w-xl rounded-2xl bg-white p-4"><div className="mb-4 flex justify-between"><h2 className="text-base font-bold">Post preview</h2><button type="button" className="studio-secondary" onClick={()=>setPeek(null)}>Close</button></div><StudioCardPreview content={peek.content} chapter={peek.chapter} sequence={peek.sequence || 1} settings={normalizeStudioSettings(peek.studioSettings || data?.schedules.find((s)=>s.id===peek.scheduleId)?.studioSettings)} mode={peek.outputMode} /></div></div>}

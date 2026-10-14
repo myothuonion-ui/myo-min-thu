@@ -8,6 +8,7 @@ const React=require('react');const {act}=React;const {createRoot}=require('react
 const dir=fs.mkdtempSync(path.resolve('node_modules/.cache/studio-ui-'));const bundle=path.join(dir,'workspace.cjs');
 require('esbuild').buildSync({entryPoints:[path.resolve('components/TelegramStudioWorkspace.tsx')],outfile:bundle,bundle:true,platform:'node',format:'cjs',external:['react'],define:{'import.meta.env.BASE_URL':'"./"'},logLevel:'silent'});
 const {TelegramStudioWorkspace}=require(bundle);
+localStorage.setItem('eps_telegram_bot_token','123456:abcdefghijklmnopqrstuvwxyz123456789');
 localStorage.setItem('eps_content_bank_admin_session',JSON.stringify({access_token:'fake_test_token',refresh_token:'fake_refresh',expires_at:Date.now()+3600000}));
 const settings={version:1,themes:{vocab:'mint',grammar:'soft',blank:'mint',reading:'exam',listening:'soft'},outputs:{vocab:'template',grammar:'template',blank:'template',reading:'template',listening:'template'},branding:{logo:'',logoText:'MT EPS TOPIK',footer:'Practice',position:'header',opacity:1}};
 const schedule={id:'12345678-1234-1234-1234-123456789abc',name:'Chapter 1',enabled:false,paused:false,timezone:'Asia/Seoul',localTime:'20:00',postTimes:['20:00'],postIntervalMinutes:5,maxPostsPerRun:1,daysOfWeek:[1],difficulty:'mixed',captionStyle:'mixed',outputMode:'auto',chapterStrategy:'sequential',chaptersPerRun:1,chapterPlans:[{chapter:1,mode:'fixed',counts:{vocab:0,grammar:0,blank:1,reading:0,listening:0},totalCount:1,allowedTypes:['blank']}],studioSettings:settings};
@@ -17,7 +18,7 @@ let trigger='preview';const actions=[];const original=globalThis.fetch;
 globalThis.fetch=async(_url,init={})=>{
   const body=init.body?JSON.parse(init.body):null;
   if(body){actions.push(body);if(body.action==='edit_post')post={...post,status:'editing',qaStatus:'checking',content:body.content,studioSettings:body.studioSettings,revision:1};if(body.action==='publish_preview'){post={...post,status:'queued',publishAt:body.startAt};trigger='manual';}if(body.action==='save_controls')controls={...body.controls};return new Response(JSON.stringify({ok:true}));}
-  return new Response(JSON.stringify({controls,configured:{ready:true},connection:null,schedules:[schedule],recentRuns:[{id:'run',scheduleId:schedule.id,status:'queued',trigger,requestedCount:1,generatedCount:1,publishedCount:0,duplicateCount:0,createdAt:new Date().toISOString()}],queuedPosts:[post]}));
+  return new Response(JSON.stringify({controls,configured:{telegram:true,gemini:true,nvidia:true,ready:true},connection:null,schedules:[schedule],recentRuns:[{id:'run',scheduleId:schedule.id,status:'queued',trigger,requestedCount:1,generatedCount:1,publishedCount:0,duplicateCount:0,createdAt:new Date().toISOString()}],queuedPosts:[post]}));
 };
 let controls={paused:false,dailyLimit:5,timezone:'Asia/Seoul'};
 const root=createRoot(document.getElementById('root'));

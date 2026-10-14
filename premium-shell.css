@@ -391,7 +391,7 @@ button[aria-label="Settings"] {
 @font-face { font-family: 'Noto Sans Myanmar'; src: url('./public/fonts/NotoSansMyanmar.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
 .studio-appbar { display:flex; align-items:center; justify-content:space-between; max-width:1180px; margin:0 auto; padding:calc(14px + env(safe-area-inset-top)) 20px 14px; background:#082b50; color:white; border-radius:0 0 18px 18px; }
 .studio-appbrand { display:flex; align-items:center; gap:11px; font-size:14px; font-weight:700; letter-spacing:.04em; }
-.studio-appbrand img { width:36px; height:36px; border-radius:9px; }
+.studio-appbrand img { width:32px; height:32px; border-radius:8px; object-fit:contain; flex-shrink:0; }
 .studio-appbar button { padding:9px; background:#ffffff12; border:1px solid #ffffff20; border-radius:10px; color:#dceee9; }
 .premium-bottom-nav { align-items:center; min-height:76px; border-color:#dce6dd; border-radius:18px 18px 0 0; background:#ffffff; box-shadow:0 -6px 26px #163b3810; }
 .ink-nav-item, .ink-nav-create { min-height:54px; justify-content:center; color:#728079; }
