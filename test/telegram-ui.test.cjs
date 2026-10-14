@@ -64,7 +64,7 @@ test('adding a range keeps earlier chapters and applying the template changes ev
 
 test('60 chapters with a customized first chapter can exceed 60 questions', async () => {
   await click('Select all 1–60');
-  const firstChapter = document.querySelector('details');
+  const firstChapter = [...document.querySelectorAll('details')].find((details) => details.querySelector('summary')?.textContent.trim().startsWith('Chapter 1'));
   const vocab = input('Vocabulary', firstChapter);
   await edit(vocab,'5'); await blur(vocab);
   assert.ok(document.body.textContent.includes('64 Q selected'));
@@ -80,3 +80,4 @@ test('saving keeps unlimited posts, multiple daily starts, design choice and per
   assert.equal(saved.chapterPlans[0].counts.vocab,5);
   assert.equal(saved.chapterPlans.reduce((sum,plan)=>sum+Object.values(plan.counts).reduce((a,b)=>a+b,0),0),64);
 });
+

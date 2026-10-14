@@ -121,9 +121,9 @@ jobs:
           retention-days: 14
 
       - name: Publish Android test APK to GitHub Release
-        # The v1.1.19 review build needs a direct download while Actions artifact
+        # The Studio review build needs a direct download while Actions artifact
         # storage is full. Keep this exception scoped to its review branch.
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.head_ref == 'codex/telegram-design-review-1-1-19')
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.head_ref == 'codex/telegram-studio-1-1-20')
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -170,3 +170,4 @@ jobs:
           git add apk-transfer
           git commit -m "chore: stage Android v${APP_VERSION} APK transfer"
           git push --force origin "HEAD:refs/heads/$TRANSFER_BRANCH"
+

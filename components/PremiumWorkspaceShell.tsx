@@ -5,9 +5,10 @@ import {
   BookOpenIcon,
   PlusIcon,
   SpeakerWaveIcon,
+  PaperAirplaneIcon,
 } from '@heroicons/react/24/outline';
 
-export type Workspace = 'generator' | 'library' | 'listening' | 'knowledge' | 'settings';
+export type Workspace = 'generator' | 'library' | 'listening' | 'auto' | 'knowledge' | 'settings';
 
 const navItems: Array<{
   id: Workspace;
@@ -17,7 +18,7 @@ const navItems: Array<{
   { id: 'library', label: 'Library', icon: BookOpenIcon },
   { id: 'listening', label: 'Listen', icon: SpeakerWaveIcon },
   { id: 'generator', label: 'Create', icon: PlusIcon },
-  { id: 'knowledge', label: 'Knowledge', icon: AcademicCapIcon },
+  { id: 'auto', label: 'Auto', icon: PaperAirplaneIcon },
   { id: 'settings', label: 'Settings', icon: AdjustmentsHorizontalIcon },
 ];
 
@@ -29,7 +30,11 @@ export const PremiumWorkspaceShell: React.FC<{ active: Workspace; onChange: (wor
   };
 
   return (
-    <div className="ink-studio" data-ui-design="ink-studio">
+    <div className="balance-studio" data-ui-design="balance-studio">
+      <header className="studio-appbar">
+        <div className="studio-appbrand"><img src={`${import.meta.env.BASE_URL}brand/mt-logo.png`} alt="MT logo" /><span>MT EPS TOPIK</span></div>
+        <div className="flex gap-2"><button type="button" onClick={() => openWorkspace('knowledge')} aria-label="Knowledge" title="Knowledge"><AcademicCapIcon className="h-5 w-5" /></button><button type="button" onClick={() => openWorkspace('settings')} aria-label="Open Settings" title="Settings"><AdjustmentsHorizontalIcon className="h-5 w-5" /></button></div>
+      </header>
       <nav className="premium-bottom-nav fixed inset-x-0 bottom-0 z-[70]" aria-label="Workspace navigation">
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -52,3 +57,4 @@ export const PremiumWorkspaceShell: React.FC<{ active: Workspace; onChange: (wor
     </div>
   );
 };
+

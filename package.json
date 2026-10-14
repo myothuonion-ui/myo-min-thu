@@ -2,14 +2,14 @@
   "name": "mt-eps-topik",
   "productName": "MT EPS TOPIK",
   "private": true,
-  "version": "1.1.19",
+  "version": "1.1.20",
   "type": "module",
   "main": "desktop/main.cjs",
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/runtime-contracts.test.cjs && node --import tsx --test test/telegram-automation.test.mjs && node test/telegram-ui.test.cjs",
+    "test": "node --test test/runtime-contracts.test.cjs && node --import tsx --test test/telegram-automation.test.mjs test/studio-layout.test.mjs test/studio-queue.test.mjs && node test/telegram-ui.test.cjs && node test/studio-ui.test.cjs",
     "verify": "npm run build && npm run typecheck && npm test",
     "start": "node dist/server.cjs",
     "preview": "vite preview",
@@ -25,6 +25,7 @@
     "react-dom": "^19.2.1"
   },
   "devDependencies": {
+    "@resvg/resvg-wasm": "2.6.2",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^22.14.0",
@@ -33,6 +34,7 @@
     "electron": "^37.2.6",
     "electron-builder": "^26.0.12",
     "esbuild": "^0.28.2",
+    "harfbuzzjs": "0.4.13",
     "jsdom": "26.1.0",
     "postcss": "^8.5.6",
     "tailwindcss": "^3.4.17",

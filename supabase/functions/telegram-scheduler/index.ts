@@ -10,6 +10,8 @@ import {
   upcomingRuns,
   type ScheduleRecord,
 } from '../_shared/telegram-automation.ts';
+import { defaultStudioSettings } from '../_shared/studio-layout.ts';
+import { renderStudioCardPngs } from '../_shared/telegram-card.ts';
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
@@ -18,6 +20,18 @@ Deno.serve(async (req: Request) => {
   try {
     const authError = await requireSchedulerSecret(req);
     if (authError) return authError;
+    const body = await req.json().catch(() => ({}));
+    // Operator-only renderer probe: fixed content, no AI, storage or messages.
+    if (body?.selfTest === 'studio-render') {
+      const settings = defaultStudioSettings();
+      settings.branding.logoText = 'မြန်မာ ကိုရီးယားစာ လေ့လာရေး';
+      const images = await renderStudioCardPngs(1, {
+        type: 'blank', title: '한국어 연습', question_text: '오늘은 일이 많아서 조금 (________).',
+        options: ['바쁩니다','쉽니다','깨끗합니다','အဖြေရွေးစရာ နမူနာစာသား'].map((text,index) => ({ id: index + 1, text })),
+      }, 1, settings);
+      let binary = ''; for (const byte of images[0]) binary += String.fromCharCode(byte);
+      return json({ ok: true, selfTest: 'studio-render', pages: images.length, bytes: images.map((image) => image.length), previewBase64: btoa(binary), externalSends: 0 });
+    }
 
     const schedules: ScheduleRecord[] = [];
     for (let offset = 0; ; offset += 100) {
@@ -47,3 +61,4 @@ Deno.serve(async (req: Request) => {
     return json({ error: error?.message || 'Telegram scheduler failed.' }, 500);
   }
 });
+

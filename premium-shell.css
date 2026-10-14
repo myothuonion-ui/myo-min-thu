@@ -1,13 +1,13 @@
 :root {
-  --ink-paper: #f7f2ea;
-  --ink-paper-light: #fffdfb;
-  --ink-black: #2d2926;
-  --ink-muted: #786a60;
-  --ink-rule: #d8c9bc;
-  --ink-red: #c8664a;
-  --ink-red-deep: #9d4c39;
-  --ink-peach: #f1d4c8;
-  --ink-soft-rule: #d8c9bc;
+  --ink-paper: #f5f7f3;
+  --ink-paper-light: #ffffff;
+  --ink-black: #163b38;
+  --ink-muted: #647b72;
+  --ink-rule: #dce6dd;
+  --ink-red: #277b62;
+  --ink-red-deep: #1c604e;
+  --ink-peach: #e3f1e7;
+  --ink-soft-rule: #dce6dd;
 }
 
 html {
@@ -384,3 +384,40 @@ button[aria-label="Settings"] {
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* Balance app shell. Card SVGs and the manual export templates are isolated. */
+@font-face { font-family: 'Noto Sans KR'; src: url('./public/fonts/NotoSansKR.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: 'Noto Sans Myanmar'; src: url('./public/fonts/NotoSansMyanmar.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
+.studio-appbar { display:flex; align-items:center; justify-content:space-between; max-width:1180px; margin:0 auto; padding:calc(14px + env(safe-area-inset-top)) 20px 14px; background:#082b50; color:white; border-radius:0 0 18px 18px; }
+.studio-appbrand { display:flex; align-items:center; gap:11px; font-size:14px; font-weight:700; letter-spacing:.04em; }
+.studio-appbrand img { width:36px; height:36px; border-radius:9px; }
+.studio-appbar button { padding:9px; background:#ffffff12; border:1px solid #ffffff20; border-radius:10px; color:#dceee9; }
+.premium-bottom-nav { align-items:center; min-height:76px; border-color:#dce6dd; border-radius:18px 18px 0 0; background:#ffffff; box-shadow:0 -6px 26px #163b3810; }
+.ink-nav-item, .ink-nav-create { min-height:54px; justify-content:center; color:#728079; }
+.ink-nav-item.is-active { color:#256b53; background:#e9f3eb; }
+.ink-nav-item:hover,.ink-nav-item:focus-visible { color:#256b53; background:#edf5ef; }
+.ink-nav-create .ink-nav-icon,.ink-nav-create:not(.is-active) .ink-nav-icon { width:28px; height:28px; margin:0; border:0; border-radius:0; color:inherit; background:transparent; box-shadow:none; }
+.telegram-studio [hidden] { display:none !important; }
+.studio-panel { border:1px solid #dde6df; border-radius:18px; background:#fff; padding:20px; box-shadow:0 5px 18px #18372a04; }
+.studio-eyebrow { color:#588271; font-size:10px; font-weight:800; letter-spacing:.16em; }
+.studio-stat { display:flex; flex-direction:column; gap:6px; padding:17px; background:#fff; border:1px solid #dde6df; border-radius:16px; }
+.studio-stat b { font-size:25px; color:#1f4f40; }
+.studio-stat span { font-size:11px; color:#6d7d74; }
+.studio-field { display:flex; flex-direction:column; gap:7px; font-size:12px; font-weight:600; color:#536c61; }
+.studio-input { width:100%; min-width:0; border:1px solid #dce6dd; border-radius:10px; background:#fff; padding:11px 12px; font:inherit; font-size:13px; line-height:1.8; color:#213a30; }
+.studio-input[type=datetime-local] { min-height:48px; }
+.studio-primary, .studio-secondary { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:40px; border-radius:10px; padding:10px 15px; font-size:12px; font-weight:700; line-height:1.5; }
+.studio-primary { border:1px solid #256b53; background:#256b53; color:#fff; }
+.studio-secondary { border:1px solid #dce6dd; background:#fff; color:#345447; }
+.studio-primary:disabled,.studio-secondary:disabled { opacity:.45; cursor:default; }
+.studio-tabs { display:flex; gap:4px; border:1px solid #dce6dd; border-radius:12px; background:#edf3ee; padding:4px; }
+.studio-tabs button { min-width:0; flex:1; border:0; border-radius:8px; padding:10px 6px; color:#697c70; font-size:12px; font-weight:700; }
+.studio-tabs button.is-active { color:#225c46; background:#fff; box-shadow:0 2px 8px #17382b0a; }
+.studio-badge { display:inline-block; flex-shrink:0; border-radius:20px; background:#eaf3ed; color:#356c4d; padding:5px 8px; font-size:10px; font-weight:700; }
+.studio-badge.warning { color:#967028; background:#fcf4df; }
+.studio-empty { padding:40px 20px; text-align:center; font-size:13px; line-height:1.8; color:#748178; border:1px dashed #cbdcd0; border-radius:16px; }
+.studio-svg-preview svg { display:block; width:100%; height:auto; }
+.studio-svg-preview svg text { font-family:'Noto Sans KR','Noto Sans Myanmar',sans-serif; }
+.telegram-studio,.studio-modal-panel { font-family:'Noto Sans KR','Noto Sans Myanmar',system-ui,sans-serif; }
+@media (max-width:620px) { .studio-panel{padding:15px;} .studio-appbar{padding-left:14px;padding-right:14px;border-radius:0;} .studio-stat{padding:13px;} .studio-stat span{font-size:10px;} .premium-bottom-nav{min-height:calc(76px + env(safe-area-inset-bottom));} .ink-nav-item{min-height:54px;} }

@@ -378,7 +378,7 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                 </div>
               )}
 
-              {section === 'telegram' && <TelegramAutomationPanel />}
+              {section === 'telegram' && <div className="space-y-3"><h3 className="font-bold">Telegram Studio</h3><p className="text-sm leading-7 text-slate-600">Connect your bot, select chapters and themes, then review questions before publishing.</p><button type="button" className="studio-primary" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-auto'))}>Open Telegram Studio</button></div>}
 
               {section === 'api' && (
                 <div className="space-y-4">
@@ -549,4 +549,5 @@ const RangeRow: React.FC<{
     <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-full accent-indigo-600" />
   </div>
 );
+
 
