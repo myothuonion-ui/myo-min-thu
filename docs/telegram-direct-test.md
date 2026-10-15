@@ -8,4 +8,4 @@ The API keeps the original message string for installed clients and adds receipt
 
 Validation: npm run verify passed (build, TypeScript, 61 tests). Added cases cover delivery without AI keys, typed Myanmar/Korean text, revoked admin rights, upstream send errors, missing receipts, quota/model fallback, timeout fallback, credential failures, and receipt/error UI behavior. Network integration in these tests is mocked; actual delivery to the user channel has not been exercised.
 
-Logo concepts A/B/C are preview choices. The installed logo and application version are not changed by this patch.
+The user selected logo C (book/conversation mark). Version 1.1.22-test includes its mobile/header/desktop assets, Android adaptive and round icons, and versionCode 13012. The application name and development signing identity are retained.
