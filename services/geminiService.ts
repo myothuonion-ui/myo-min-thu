@@ -2,13 +2,10 @@ import { GoogleGenAI } from '@google/genai';
 import { FlashcardContent, FlashcardType } from '../types';
 import { assertValidGeneratedContent } from './generationValidationService';
 import { DEFAULT_NVIDIA_MODEL } from './appSettingsService';
+import { GEMINI_TEXT_MODELS } from '../supabase/functions/_shared/gemini-models';
 
 // Models ordered with the user-verified latest flash-lite and flash models first
-const TEXT_MODELS = [
-  'gemini-3.1-pro-preview',
-  'gemini-3.7-flash',
-  'gemini-3.5-flash-lite'
-];
+const TEXT_MODELS = GEMINI_TEXT_MODELS;
 
 const IMAGE_GEN_MODELS = [
   'gemini-2.5-flash-image',
@@ -625,3 +622,4 @@ Output ONLY the final, corrected JSON.`;
     throw new Error(errMsg);
   }
 };
+

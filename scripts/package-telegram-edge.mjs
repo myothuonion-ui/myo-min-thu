@@ -17,7 +17,7 @@ export async function loadCardAssets() {
   return { wasm: bytes[0], fonts: bytes.slice(1,3), harfbuzz: bytes[3] };
 }
 `;
-const files = ['_shared/telegram-automation.ts', '_shared/telegram-card.ts', '_shared/studio-layout.ts', '_shared/telegram-connection.ts', '_shared/studio-text-shaping.ts',
+const files = ['_shared/telegram-automation.ts', '_shared/telegram-card.ts', '_shared/studio-layout.ts', '_shared/telegram-connection.ts', '_shared/studio-text-shaping.ts', '_shared/gemini-models.ts',
   'telegram-automation/index.ts', 'telegram-scheduler/index.ts'].map((name) => ({ name, content: fs.readFileSync(path.join(root, name), 'utf8') }));
 files.push({ name: '_shared/telegram-card-assets.ts', content: packed });
 process.stdout.write(JSON.stringify(files));

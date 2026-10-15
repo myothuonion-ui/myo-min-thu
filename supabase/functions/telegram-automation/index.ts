@@ -243,7 +243,12 @@ Deno.serve(async (req: Request) => {
     if (action === 'set_item_output_mode') return json({ error: 'Open Edit card in Telegram Studio to review and change the output.' }, 409);
 
     if (action === 'test_send') {
-      return json({ ok: true, message: await sendTelegramTestMessage(user.id) });
+      try {
+        return json({ ok: true, ...await sendTelegramTestMessage(user.id, body.text) });
+      } catch (error: any) {
+        if (error instanceof TelegramConnectionError) return json({ error: error.message, stage: 'telegram_test' }, 422);
+        throw error;
+      }
     }
 
     if (action === 'run_now') {
