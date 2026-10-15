@@ -13,6 +13,7 @@ const bankSession=JSON.stringify({access_token:'existing-bank-session',refresh_t
 localStorage.setItem('eps_content_bank_admin_session',bankSession);
 const dashboard={configured:{telegram:true,gemini:false,nvidia:false,ready:false},destination:'@mychannel',connection:{connected:true,name:'Channel',botUsername:'@testbot',destination:'@mychannel',channelTitle:'Channel',geminiReady:false,nvidiaReady:false},schedules:[],recentRuns:[],queuedPosts:[]};
 const calls=[],original=globalThis.fetch;
+let testSendError=false;
 globalThis.fetch=async(url,init={})=>{
   const body=init.body?JSON.parse(init.body):null;calls.push({url,init,body});
   if(url.includes('/auth/v1/token')){
@@ -21,6 +22,7 @@ globalThis.fetch=async(url,init={})=>{
   }
   if(url.endsWith('/save-draft'))return Response.json({configured:true,authenticated:true,authorized:true,mode:'edge_function',email:'owner@example.com'});
   if(body?.action==='save_connection')return Response.json({dashboard});
+  if(body?.action==='test_send')return testSendError?Response.json({error:'Forbidden: bot cannot post in this channel'},{status:422}):Response.json({message:'Test message sent to your Telegram channel.',messageId:42,channelTitle:'Channel',botUsername:'@testbot',destination:'-1001234567890',messageUrl:'https://t.me/c/1234567890/42',sentAt:new Date().toISOString()});
   if(body?.action==='preview_schedule')return Response.json({run:{id:'run',status:'queued'}});
   return Response.json(dashboard);
 };
@@ -41,6 +43,26 @@ test('two-field connection succeeds with no AI keys and leaves database session 
   assert.equal(request.init.headers.Authorization,undefined);assert.equal(localStorage.getItem('eps_content_bank_admin_session'),bankSession);
   assert.equal(localStorage.getItem('eps_telegram_bot_token'),token);assert.ok(button('Send test'));assert.equal(calls.length,1);
   assert.ok(document.body.textContent.includes('Bot and channel connected'));
+});
+test('typed channel test works without provider keys and shows the channel delivery receipt',async()=>{
+  const field=document.querySelector('textarea[aria-label="Test message"]');
+  await act(async()=>{Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set.call(field,'မြန်မာစာ Telegram test');field.dispatchEvent(new window.Event('input',{bubbles:true}));});
+  await act(async()=>button('Send test').click());
+  const request=calls.find(c=>c.body?.action==='test_send');
+  assert.equal(request.body.text,'မြန်မာစာ Telegram test');assert.equal(request.body.providerKeys,undefined);
+  assert.equal(request.init.headers['x-telegram-bot-token'],token);
+  assert.equal(request.init.headers.Authorization,undefined);
+  assert.ok(document.body.textContent.includes('Test delivered · Message #42'));
+  assert.equal(document.querySelector('a[href="https://t.me/c/1234567890/42"]').textContent,'Open test in Telegram');
+  assert.equal(localStorage.getItem('eps_content_bank_admin_session'),bankSession);
+});
+test('failed test replaces the success receipt with the actual Telegram error and keeps bot authorization',async()=>{
+  testSendError=true;
+  await act(async()=>button('Send test').click());
+  assert.ok(document.querySelector('[role="alert"]').textContent.includes('Forbidden: bot cannot post'));
+  assert.ok(!document.body.textContent.includes('Test delivered · Message #42'));
+  assert.equal(localStorage.getItem('eps_telegram_bot_token'),token);
+  testSendError=false;
 });
 test('generation receives keys added later and uses bot proof, independently of bank login',async()=>{
   await act(async()=>app.saveProviderSettings({...app.getProviderSettings(),geminiApiKey:'g'.repeat(30),glmApiKey:'n'.repeat(30)}));

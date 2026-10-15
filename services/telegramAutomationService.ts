@@ -59,6 +59,16 @@ export interface TelegramConnection {
   updatedAt?: string | null;
 }
 
+export interface TelegramTestReceipt {
+  message: string;
+  messageId: number;
+  channelTitle: string;
+  botUsername: string | null;
+  destination: string;
+  messageUrl: string;
+  sentAt: string;
+}
+
 export interface TelegramScheduleRun {
   id: string;
   scheduleId: string;
@@ -235,6 +245,12 @@ export async function runTelegramScheduleNow(id: string): Promise<TelegramSchedu
 export async function sendTelegramTest(): Promise<string> {
   const data = await callAutomation<{ message: string }>('POST', { action: 'test_send' });
   return data.message;
+}
+
+export async function sendTelegramConnectionTest(text: string): Promise<TelegramTestReceipt> {
+  const value = text.trim();
+  if (!value || value.length > 1000) throw new Error('Enter a test message from 1 to 1000 characters.');
+  return callAutomation<TelegramTestReceipt>('POST', { action: 'test_send', text: value });
 }
 
 export async function setTelegramPostDesign(id: number, outputMode: 'quiz' | 'template'): Promise<void> {

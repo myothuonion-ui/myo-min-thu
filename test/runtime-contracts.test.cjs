@@ -268,7 +268,8 @@ test('Telegram automation is multi-user, Vault-backed, chapter-aware, and server
   assert.match(worker, /telegram_store_user_connection/);
   assert.match(worker, /telegram_get_user_connection_secret/);
   assert.match(worker, /plansForRun/);
-  assert.match(worker, /gemini-3\.8-flash/);
+  assert.match(worker, /GEMINI_TEXT_MODELS/);
+  assert.match(read('services/geminiService.ts'), /GEMINI_TEXT_MODELS/);
   assert.match(worker, /processGenerationQueue/);
   assert.match(worker, /publishDuePosts/);
   assert.match(worker, /exact_hash/);

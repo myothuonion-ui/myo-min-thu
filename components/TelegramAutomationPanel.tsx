@@ -27,11 +27,12 @@ import {
   saveTelegramConnection,
   saveTelegramSchedule,
   setTelegramPostDesign,
-  sendTelegramTest,
+  sendTelegramConnectionTest,
   type TelegramAutomationDashboard,
   type TelegramChapterPlan,
   type TelegramQuestionType,
   type TelegramSchedule,
+  type TelegramTestReceipt,
 } from '../services/telegramAutomationService';
 
 const dayChoices = [
@@ -105,6 +106,9 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
   const [botToken, setBotToken] = useState('');
   const [chatId, setChatId] = useState('');
   const [showBotToken, setShowBotToken] = useState(false);
+  const [testText, setTestText] = useState('MT EPS TOPIK — Telegram connection test.');
+  const [testReceipt, setTestReceipt] = useState<TelegramTestReceipt | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
   const [geminiAvailable, setGeminiAvailable] = useState(Boolean(getProviderSettings().geminiApiKey));
   const [nvidiaAvailable, setNvidiaAvailable] = useState(Boolean(getProviderSettings().glmApiKey));
 
@@ -243,6 +247,8 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
       return;
     }
     setBusy('connect');
+    setTestReceipt(null);
+    setTestError(null);
     setMessage('Checking the bot and channel admin permission…');
     try {
       const next = await saveTelegramConnection({
@@ -267,6 +273,8 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
   const disconnect = async () => {
     if (!window.confirm('Disconnect Telegram? Existing schedules will be turned off, but their history will stay.')) return;
     setBusy('disconnect');
+    setTestReceipt(null);
+    setTestError(null);
     setMessage(null);
     try {
       await disconnectTelegramConnection();
@@ -329,11 +337,13 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
 
   const testConnection = async () => {
     setBusy('test');
-    setMessage(null);
+    setTestReceipt(null);
+    setTestError(null);
     try {
-      setMessage(await sendTelegramTest());
+      const receipt = await sendTelegramConnectionTest(testText);
+      setTestReceipt(receipt);
     } catch (error: any) {
-      setMessage(error?.message || 'Telegram test failed.');
+      setTestError(error?.message || 'Telegram test failed.');
     } finally {
       setBusy(null);
     }
@@ -346,6 +356,7 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
   };
 
   const connection = dashboard?.connection;
+  const hasConnectionEdits = Boolean(botToken.trim() || chatId.trim());
 
   return (
     <div className="space-y-5">
@@ -353,7 +364,7 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
         <div className="flex items-start gap-3">
           {dashboard?.configured.telegram ? <CheckCircleIcon className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600" /> : <PaperAirplaneIcon className="mt-0.5 h-6 w-6 shrink-0 text-sky-600" />}
           <div className="min-w-0 flex-1">
-            <div className="font-black text-slate-950">{dashboard?.configured.telegram ? 'Your Telegram connection is ready' : 'Connect your Telegram channel'}</div>
+            <div className="font-black text-slate-950">{dashboard?.configured.telegram ? 'Bot and channel saved' : 'Connect your Telegram channel'}</div>
             <div className="mt-1 text-xs font-semibold leading-relaxed text-slate-600">
               {dashboard?.configured.telegram
                 ? `${connection?.botUsername || 'Bot'} → ${connection?.destination || 'channel'}${connection?.channelTitle ? ` · ${connection.channelTitle}` : ''}`
@@ -379,9 +390,16 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
         </div>
 
         {dashboard?.configured.telegram && (
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            <button type="button" onClick={testConnection} disabled={busy === 'test'} className="flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-extrabold text-white disabled:bg-slate-300"><PaperAirplaneIcon className="h-4 w-4" /> {busy === 'test' ? 'Sending…' : 'Send test'}</button>
-            <button type="button" onClick={disconnect} disabled={busy === 'disconnect'} className="rounded-xl border border-rose-200 bg-white px-3 py-2.5 text-xs font-extrabold text-rose-700 disabled:opacity-50">Disconnect</button>
+          <div className="mt-3 space-y-3 rounded-2xl border border-slate-200 bg-white p-3">
+            <div><h3 className="text-sm font-extrabold text-slate-900">Test channel delivery</h3><p className="mt-1 text-xs leading-6 text-slate-600">Send one message now to confirm this bot can post in your channel. No Gemini or NVIDIA key is needed.</p></div>
+            <label className="block"><span className="mb-1 block text-xs font-bold text-slate-600">Test message</span><textarea aria-label="Test message" value={testText} onChange={(event) => setTestText(event.target.value)} maxLength={1000} rows={2} className={inputClass} /></label>
+            {hasConnectionEdits && <p className="text-xs leading-6 text-amber-800">Save your bot or channel changes before sending a test.</p>}
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={testConnection} disabled={Boolean(busy) || hasConnectionEdits || !testText.trim()} className="flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-extrabold text-white disabled:bg-slate-300"><PaperAirplaneIcon className="h-4 w-4" /> {busy === 'test' ? 'Sending…' : 'Send test'}</button>
+              <button type="button" onClick={disconnect} disabled={Boolean(busy)} className="rounded-xl border border-rose-200 bg-white px-3 py-2.5 text-xs font-extrabold text-rose-700 disabled:opacity-50">Disconnect</button>
+            </div>
+            {testError && <p role="alert" className="break-words rounded-xl bg-rose-50 p-3 text-xs leading-6 text-rose-800">{testError}</p>}
+            {testReceipt && <div role="status" className="rounded-xl bg-emerald-50 p-3 text-xs leading-6 text-emerald-900"><p className="font-bold">Test delivered · Message #{testReceipt.messageId}</p><p className="break-words">{testReceipt.channelTitle} · {testReceipt.botUsername || 'Your bot'}</p><a href={testReceipt.messageUrl} target="_blank" rel="noopener noreferrer" className="font-bold underline">Open test in Telegram</a></div>}
           </div>
         )}
       </div>

@@ -1,6 +1,7 @@
 import { renderQuestionCardPng, renderQuestionCardSvg, renderStudioCardPngs } from './telegram-card.ts';
 import { normalizeStudioSettings, renderStudioPages, studioTextParts, type StudioSettings } from './studio-layout.ts';
 import { isTelegramBotToken, normalizeTelegramDestination, telegramTokenHash, TelegramConnectionError } from './telegram-connection.ts';
+import { GEMINI_TEXT_MODELS, sanitizeProviderApiKey } from './gemini-models.ts';
 
 const SUPABASE_URL = (Deno.env.get('SUPABASE_URL') || '').replace(/\/$/, '');
 const LEGACY_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -367,8 +368,8 @@ export async function automationConfiguration(ownerId: string): Promise<Automati
   const secret = await getUserConnectionSecret(ownerId);
   const telegramToken = cleanText(secret?.telegramToken, 256);
   const telegramChatId = cleanText(secret?.telegramChatId, 128);
-  const geminiKey = cleanText(secret?.geminiKey, 256);
-  const nvidiaKey = cleanText(secret?.nvidiaKey, 256);
+  const geminiKey = sanitizeProviderApiKey(secret?.geminiKey);
+  const nvidiaKey = sanitizeProviderApiKey(secret?.nvidiaKey);
   const nvidiaModel = cleanText(secret?.nvidiaModel, 128) || 'google/gemma-4-31b-it';
   return {
     telegramToken,
@@ -388,22 +389,12 @@ export async function connectTelegramBot(input: any, previousOwnerId?: string) {
   const telegramToken = cleanText(input?.botToken, 256) || previous?.telegramToken || '';
   if (!isTelegramBotToken(telegramToken)) throw new TelegramConnectionError('Enter the Telegram Bot Token from BotFather.');
   const telegramChatId = normalizeTelegramDestination(input?.chatId || previous?.telegramChatId);
-  let bot: any, chat: any, membership: any;
-  try {
-    bot = await telegramApi('getMe', telegramToken, {});
-    if (!bot?.is_bot || !Number.isSafeInteger(bot.id)) throw new Error('This token did not identify a Telegram bot.');
-    chat = await telegramApi('getChat', telegramToken, { chat_id: telegramChatId });
-    if (chat?.type !== 'channel' || !Number.isSafeInteger(chat.id) || chat.id >= 0) throw new Error('Choose a Telegram Channel, not a personal chat or group.');
-    membership = await telegramApi('getChatMember', telegramToken, { chat_id: chat.id, user_id: bot.id });
-  } catch (error: any) { throw new TelegramConnectionError(error?.message || 'Unable to check the bot and channel.'); }
-  if (!['administrator','creator'].includes(membership?.status) || membership?.can_post_messages === false) {
-    throw new TelegramConnectionError('Add this bot as a channel admin with permission to post, then connect again.');
-  }
+  const { bot, chat } = await verifyTelegramChannel(telegramToken, telegramChatId);
   const owners = await adminRest(`telegram_automation_owners?select=owner_id&bot_id=eq.${bot.id}&limit=1`);
   const owner = Array.isArray(owners) ? owners[0]?.owner_id : null;
   const existing = owner ? await automationConfiguration(owner) : previous;
-  const geminiKey = cleanText(input?.geminiApiKey,256) || existing?.geminiKey || '';
-  const nvidiaKey = cleanText(input?.nvidiaApiKey,256) || existing?.nvidiaKey || '';
+  const geminiKey = sanitizeProviderApiKey(input?.geminiApiKey) || existing?.geminiKey || '';
+  const nvidiaKey = sanitizeProviderApiKey(input?.nvidiaApiKey) || existing?.nvidiaKey || '';
   const nvidiaModel = cleanText(input?.nvidiaModel,128) || existing?.nvidiaModel || 'google/gemma-4-31b-it';
   const ownerId = await adminRest('rpc/telegram_connect_bot', { method:'POST',body:JSON.stringify({
     p_bot_id:bot.id,p_token_hash:await telegramTokenHash(telegramToken),
@@ -416,11 +407,26 @@ export async function connectTelegramBot(input: any, previousOwnerId?: string) {
   return ownerId;
 }
 
+async function verifyTelegramChannel(telegramToken: string, telegramChatId: string) {
+  let bot: any, chat: any, membership: any;
+  try {
+    bot = await telegramApi('getMe', telegramToken, {});
+    if (!bot?.is_bot || !Number.isSafeInteger(bot.id)) throw new Error('This token did not identify a Telegram bot.');
+    chat = await telegramApi('getChat', telegramToken, { chat_id: telegramChatId });
+    if (chat?.type !== 'channel' || !Number.isSafeInteger(chat.id) || chat.id >= 0) throw new Error('Choose a Telegram Channel, not a personal chat or group.');
+    membership = await telegramApi('getChatMember', telegramToken, { chat_id: chat.id, user_id: bot.id });
+  } catch (error: any) { throw new TelegramConnectionError(error?.message || 'Unable to check the bot and channel.'); }
+  if (!['administrator','creator'].includes(membership?.status) || membership?.can_post_messages === false) {
+    throw new TelegramConnectionError('Add this bot as a channel admin with permission to post, then connect again.');
+  }
+  return { bot, chat };
+}
+
 export async function syncUserAutomationKeys(ownerId: string, input: any) {
   const existing = await automationConfiguration(ownerId);
   if (!existing.telegram) throw new Error('Connect your Telegram bot and channel first.');
-  const geminiKey=cleanText(input?.geminiApiKey,256) || existing.geminiKey;
-  const nvidiaKey=cleanText(input?.nvidiaApiKey,256) || existing.nvidiaKey;
+  const geminiKey=sanitizeProviderApiKey(input?.geminiApiKey) || existing.geminiKey;
+  const nvidiaKey=sanitizeProviderApiKey(input?.nvidiaApiKey) || existing.nvidiaKey;
   const nvidiaModel=cleanText(input?.nvidiaModel,128) || existing.nvidiaModel;
   if (!/^[\w./-]{3,128}$/.test(nvidiaModel)) throw new Error('Choose a valid NVIDIA model in API Keys.');
   if (geminiKey===existing.geminiKey && nvidiaKey===existing.nvidiaKey && nvidiaModel===existing.nvidiaModel) return;
@@ -516,16 +522,16 @@ function extractGeminiText(payload: any) {
   return (payload?.candidates?.[0]?.content?.parts || []).map((part: any) => part?.text || '').join('').trim();
 }
 
-async function callGeminiJson(prompt: string, apiKey: string, image?: Uint8Array) {
+export async function callGeminiJson(prompt: string, apiKey: string, image?: Uint8Array) {
   const configured = cleanText(Deno.env.get('GEMINI_MODEL'), 120);
-  const models = [...new Set([configured, 'gemini-3.8-flash', 'gemini-3.5-flash'].filter(Boolean))];
+  const models = [...new Set([configured, ...GEMINI_TEXT_MODELS].filter(Boolean))];
   let lastError = '';
   for (const model of models) {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
       const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST',
         signal: AbortSignal.timeout(25_000),
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': sanitizeProviderApiKey(apiKey) },
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [
             { text: prompt },
@@ -535,19 +541,28 @@ async function callGeminiJson(prompt: string, apiKey: string, image?: Uint8Array
         }),
       });
       const payload = await response.json().catch(() => ({}));
-      if (response.ok) return extractGeminiText(payload);
-      lastError = cleanText(payload?.error?.message || `Gemini request failed (${response.status})`, 800);
-      const unavailable = /no longer available|not found|unsupported|does not exist/i.test(lastError);
-      if (unavailable) break;
-      if (attempt === 0 && (response.status === 429 || response.status >= 500)) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (response.ok) {
+        const text = extractGeminiText(payload);
+        if (text) return text;
+        lastError = `${model}: Gemini returned no text.`;
         continue;
       }
-      throw new Error(lastError);
+      const reason = cleanText(payload?.error?.message || `Gemini request failed (${response.status})`, 800);
+      lastError = `${model}: ${reason}`;
+      const unavailable = /no longer available|not found|unsupported|does not exist/i.test(reason);
+      // Like Create, try the next model when one model is unavailable or
+      // exhausted. Repeating a day-quota error after 1.5 seconds cannot help.
+      if (unavailable || response.status === 429 || response.status >= 500) continue;
+      throw new TelegramGeminiError(lastError);
+    } catch (error: any) {
+      if (error instanceof TelegramGeminiError) throw error;
+      lastError = `${model}: ${cleanText(error?.message || 'Gemini request timed out.', 800)}`;
     }
   }
   throw new Error(lastError || 'Gemini did not return a response.');
 }
+
+class TelegramGeminiError extends Error {}
 
 async function callNvidiaJson(prompt: string, config: AutomationConfiguration) {
   const response = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
@@ -796,6 +811,7 @@ function captionFor(type: QuestionType, chapter: number, index: number, style: s
 async function telegramApi(method: string, token: string, payload: Record<string, unknown> | FormData) {
   const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: 'POST',
+    signal: AbortSignal.timeout(20_000),
     headers: payload instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
     body: payload instanceof FormData ? payload : JSON.stringify(payload),
   });
@@ -804,14 +820,32 @@ async function telegramApi(method: string, token: string, payload: Record<string
   return data.result;
 }
 
-export async function sendTelegramTestMessage(ownerId: string) {
+export async function sendTelegramTestMessage(ownerId: string, input?: unknown) {
+  const text = input == null ? '✅ MT EPS TOPIK test message. Your personal automation connection is working.' : String(input).trim();
+  if (!text || text.length > 1000) throw new TelegramConnectionError('Enter a test message from 1 to 1000 characters.');
   const config = await automationConfiguration(ownerId);
   if (!config.telegram) throw new Error('Connect your Telegram bot and channel first.');
-  await telegramApi('sendMessage', config.telegramToken, {
-    chat_id: config.telegramChatId,
-    text: '✅ MT EPS TOPIK test message. Your personal automation connection is working.',
-  });
-  return 'Test message sent to your Telegram channel.';
+  const { bot, chat } = await verifyTelegramChannel(config.telegramToken, config.telegramChatId);
+  let sent: any;
+  try {
+    sent = await telegramApi('sendMessage', config.telegramToken, { chat_id: chat.id, text });
+  } catch (error: any) {
+    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw new TelegramConnectionError('Telegram did not confirm delivery in time. Check the channel before sending another test.');
+    throw new TelegramConnectionError(`Telegram could not send the test: ${cleanText(error?.message || 'Unknown error', 500)}`);
+  }
+  if (!Number.isSafeInteger(sent?.message_id) || sent.message_id < 1 || String(sent?.chat?.id) !== String(chat.id)) {
+    throw new TelegramConnectionError('Telegram did not return a delivery receipt. Check the channel before sending another test.');
+  }
+  const username = cleanText(chat.username, 64);
+  return {
+    message: 'Test message sent to your Telegram channel.',
+    messageId: sent.message_id,
+    channelTitle: cleanText(chat.title || username || chat.id, 160),
+    botUsername: bot.username ? `@${cleanText(bot.username, 64)}` : null,
+    destination: String(chat.id),
+    messageUrl: username ? `https://t.me/${username}/${sent.message_id}` : `https://t.me/c/${String(chat.id).replace(/^-100/, '')}/${sent.message_id}`,
+    sentAt: new Date().toISOString(),
+  };
 }
 
 function pcmToWav(pcm: Uint8Array, sampleRate = 24_000) {

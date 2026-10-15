@@ -121,9 +121,9 @@ jobs:
           retention-days: 14
 
       - name: Publish Android test APK to GitHub Release
-        # The Studio review build needs a direct download while Actions artifact
+        # The selected-logo test build needs a direct download while Actions artifact
         # storage is full. Keep this exception scoped to its review branch.
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.head_ref == 'codex/telegram-connection-1-1-21')
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.head_ref == 'codex/telegram-direct-test-and-model-fallback')
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -143,7 +143,7 @@ jobs:
             --clobber
 
       - name: Stage Android test APK transfer chunks
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.head_ref == 'codex/telegram-connection-1-1-21')
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.head_ref == 'codex/telegram-direct-test-and-model-fallback')
         shell: bash
         run: |
           set -euo pipefail
