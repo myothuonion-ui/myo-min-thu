@@ -1,0 +1,3 @@
+version=1.1.23
+source_sha=e532046a9a167cec149ac0ef17d018ee75395bd6
+apk=MT-EPS-TOPIK-Android-v1.1.23-test.apk
