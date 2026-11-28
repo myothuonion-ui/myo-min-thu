@@ -27,12 +27,23 @@ import {
   saveProviderSettings,
   saveWatermarkSettings,
   getListeningVoiceSettings,
+  DEFAULT_GEMINI_MODEL,
   DEFAULT_NVIDIA_MODEL,
   NVIDIA_API_BASE_URL,
   saveListeningVoiceSettings,
+  type ActiveProviderMode,
+  type ExtraProviderConfig,
+  type ExtraProviderId,
   type ListeningVoiceSettings,
+  type QaProviderMode,
   type WatermarkSettings,
 } from '../services/appSettingsService';
+import {
+  EXTRA_PROVIDER_IDS,
+  PROVIDER_META,
+  type AiProviderId,
+} from '../supabase/functions/_shared/ai-providers';
+import { fetchLatestProviderModels, testProviderConnection } from '../services/providerChatService';
 import { generateListeningVoiceSample } from '../services/listeningService';
 import { ADVANCED_NVIDIA_SERVICES, groupNvidiaModels, RECOMMENDED_NVIDIA_MODELS } from '../services/nvidiaModelCatalog';
 import { TelegramAutomationPanel } from './TelegramAutomationPanel';
@@ -49,21 +60,59 @@ const ttsVoices = [
   ['Gacrux', 'Mature'], ['Achird', 'Friendly'], ['Vindemiatrix', 'Gentle'], ['Sulafat', 'Warm'],
 ] as const;
 
+type ApiProviderTab = AiProviderId | 'cloudflare';
+
+const API_PROVIDER_TABS: Array<{ id: ApiProviderTab; label: string }> = [
+  { id: 'gemini', label: 'Gemini' },
+  { id: 'nvidia', label: 'NVIDIA' },
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'openrouter', label: 'OpenRouter' },
+  { id: 'deepseek', label: 'DeepSeek' },
+  { id: 'groq', label: 'Groq' },
+  { id: 'anthropic', label: 'Anthropic' },
+  { id: 'custom', label: 'Custom' },
+  { id: 'cloudflare', label: 'Cloudflare' },
+];
+
 export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const [open, setOpen] = useState(false);
   const [section, setSection] = useState<'account' | 'api' | 'audio' | 'watermark' | 'telegram'>('account');
+  const [apiTab, setApiTab] = useState<ApiProviderTab>('gemini');
   const [status, setStatus] = useState<ContentBankStatus | null>(null);
   const [email, setEmail] = useState(getCachedAdminEmail() || '');
   const [password, setPassword] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
+  const [activeProvider, setActiveProvider] = useState<ActiveProviderMode>('auto');
+  const [qaProvider, setQaProvider] = useState<QaProviderMode>('same');
+
   const [geminiKey, setGeminiKey] = useState('');
+  const [geminiModel, setGeminiModel] = useState(DEFAULT_GEMINI_MODEL);
+  const [geminiModels, setGeminiModels] = useState<string[]>([...PROVIDER_META.gemini.curatedModels]);
+  const [geminiModelsBusy, setGeminiModelsBusy] = useState(false);
+  const [geminiTestBusy, setGeminiTestBusy] = useState(false);
+
   const [glmKey, setGlmKey] = useState('');
   const [nvidiaModel, setNvidiaModel] = useState(DEFAULT_NVIDIA_MODEL);
   const [nvidiaModels, setNvidiaModels] = useState<string[]>(RECOMMENDED_NVIDIA_MODELS.map((model) => model.id));
   const [nvidiaModelsBusy, setNvidiaModelsBusy] = useState(false);
   const [nvidiaTestBusy, setNvidiaTestBusy] = useState(false);
+
+  const [extraProviders, setExtraProviders] = useState<Record<ExtraProviderId, ExtraProviderConfig>>(
+    () => getProviderSettings().providers,
+  );
+  const [extraModelLists, setExtraModelLists] = useState<Record<ExtraProviderId, string[]>>({
+    openai: [...PROVIDER_META.openai.curatedModels],
+    openrouter: [...PROVIDER_META.openrouter.curatedModels],
+    deepseek: [...PROVIDER_META.deepseek.curatedModels],
+    groq: [...PROVIDER_META.groq.curatedModels],
+    anthropic: [...PROVIDER_META.anthropic.curatedModels],
+    custom: [],
+  });
+  const [extraBusy, setExtraBusy] = useState<string | null>(null);
+  const [showExtraKey, setShowExtraKey] = useState<Record<string, boolean>>({});
+
   const [cfAccountId, setCfAccountId] = useState('');
   const [cfToken, setCfToken] = useState('');
   const [showGemini, setShowGemini] = useState(false);
@@ -93,10 +142,22 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
   const loadLocalSettings = useCallback(() => {
     const provider = getProviderSettings();
     const savedWatermark = getWatermarkSettings();
+    setActiveProvider(provider.activeProvider);
+    setQaProvider(provider.qaProvider);
     setGeminiKey(provider.geminiApiKey);
+    setGeminiModel(provider.geminiModel);
+    setGeminiModels((current) => Array.from(new Set([provider.geminiModel, ...PROVIDER_META.gemini.curatedModels, ...current])).filter(Boolean));
     setGlmKey(provider.glmApiKey);
     setNvidiaModel(provider.nvidiaModel);
     setNvidiaModels((current) => Array.from(new Set([provider.nvidiaModel, ...current])).filter(Boolean));
+    setExtraProviders(provider.providers);
+    setExtraModelLists((current) => {
+      const next = { ...current };
+      for (const id of EXTRA_PROVIDER_IDS) {
+        next[id] = Array.from(new Set([provider.providers[id]?.model || '', ...PROVIDER_META[id].curatedModels, ...(current[id] || [])])).filter(Boolean);
+      }
+      return next;
+    });
     setCfAccountId(provider.cloudflareAccountId);
     setCfToken(provider.cloudflareApiToken);
     setLogo(savedWatermark.logo);
@@ -131,12 +192,55 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
   const saveApiSettings = () => {
     saveProviderSettings({
       geminiApiKey: geminiKey,
+      geminiModel,
       glmApiKey: glmKey,
       nvidiaModel,
       cloudflareAccountId: cfAccountId,
       cloudflareApiToken: cfToken,
+      activeProvider,
+      qaProvider,
+      providers: extraProviders,
     });
     setMessage('API settings saved.');
+  };
+
+  const checkLatestGeminiModels = async () => {
+    if (geminiModelsBusy) return;
+    if (!geminiKey.trim()) {
+      setMessage('Enter your Gemini API key before checking latest Gemini models.');
+      return;
+    }
+    setGeminiModelsBusy(true);
+    setMessage(null);
+    try {
+      const result = await fetchLatestProviderModels('gemini', geminiKey);
+      const merged = Array.from(new Set([...result.models, ...PROVIDER_META.gemini.curatedModels, geminiModel])).filter(Boolean);
+      setGeminiModels(merged);
+      if (result.latestModel) setGeminiModel(result.latestModel);
+      setMessage(`Found ${result.models.length} live Gemini models. Latest selected: ${result.latestModel || geminiModel}. Save to apply.`);
+    } catch (error: any) {
+      setMessage(error?.message || 'Unable to check latest Gemini models.');
+    } finally {
+      setGeminiModelsBusy(false);
+    }
+  };
+
+  const testGeminiModel = async () => {
+    if (geminiTestBusy) return;
+    if (!geminiKey.trim()) {
+      setMessage('Enter your Gemini API key before testing a model.');
+      return;
+    }
+    setGeminiTestBusy(true);
+    setMessage(null);
+    try {
+      const reply = await testProviderConnection('gemini', geminiKey, geminiModel);
+      setMessage(`Gemini model test passed: ${geminiModel}${reply ? ` · ${reply.slice(0, 80)}` : ''}`);
+    } catch (error: any) {
+      setMessage(`Gemini model test failed: ${error?.message || 'No response.'}`);
+    } finally {
+      setGeminiTestBusy(false);
+    }
   };
 
   const loadNvidiaModels = async () => {
@@ -189,6 +293,52 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
     } finally {
       setNvidiaTestBusy(false);
     }
+  };
+
+  const checkLatestExtraModels = async (id: ExtraProviderId) => {
+    if (extraBusy) return;
+    const entry = extraProviders[id];
+    setExtraBusy(`models:${id}`);
+    setMessage(null);
+    try {
+      const result = await fetchLatestProviderModels(id, entry.apiKey, entry.baseUrl);
+      const merged = Array.from(new Set([...result.models, ...PROVIDER_META[id].curatedModels, entry.model])).filter(Boolean);
+      setExtraModelLists((prev) => ({ ...prev, [id]: merged }));
+      if (result.latestModel) {
+        setExtraProviders((prev) => ({ ...prev, [id]: { ...prev[id], model: result.latestModel } }));
+      }
+      setMessage(`Checked ${PROVIDER_META[id].label}: ${result.models.length} live models found.${result.latestModel ? ` Latest selected: ${result.latestModel}` : ''}`);
+    } catch (error: any) {
+      setMessage(error?.message || `Unable to check latest ${PROVIDER_META[id].label} models.`);
+    } finally {
+      setExtraBusy(null);
+    }
+  };
+
+  const testExtraProviderModel = async (id: ExtraProviderId) => {
+    if (extraBusy) return;
+    const entry = extraProviders[id];
+    if (!entry.apiKey.trim()) {
+      setMessage(`Enter your ${PROVIDER_META[id].label} API key before testing.`);
+      return;
+    }
+    setExtraBusy(`test:${id}`);
+    setMessage(null);
+    try {
+      const reply = await testProviderConnection(id, entry.apiKey, entry.model, entry.baseUrl);
+      setMessage(`${PROVIDER_META[id].label} test passed (${entry.model})${reply ? ` · ${reply.slice(0, 80)}` : ''}`);
+    } catch (error: any) {
+      setMessage(`${PROVIDER_META[id].label} test failed: ${error?.message || 'No response.'}`);
+    } finally {
+      setExtraBusy(null);
+    }
+  };
+
+  const hasKeyForTab = (tab: ApiProviderTab): boolean => {
+    if (tab === 'gemini') return geminiKey.trim().length >= 10;
+    if (tab === 'nvidia') return glmKey.trim().length >= 10;
+    if (tab === 'cloudflare') return Boolean(cfAccountId.trim() && cfToken.trim());
+    return (extraProviders[tab]?.apiKey || '').trim().length >= 10;
   };
 
   const saveWatermark = () => {
@@ -283,7 +433,7 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <div className="text-xl font-black text-slate-900">Settings</div>
-                  <div className="text-xs font-semibold text-slate-500">Database, API keys, voices and watermark</div>
+                  <div className="text-xs font-semibold text-slate-500">Database, AI providers, voices and watermark</div>
                 </div>
                 <div className="flex items-center gap-2">
                   <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-updates'))} className="rounded-xl border border-slate-200 bg-white p-2 text-slate-600" aria-label="App updates" title="App updates">
@@ -359,47 +509,218 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
 
               {section === 'api' && (
                 <div className="space-y-4">
-                  <SecretField label="Gemini API Key" value={geminiKey} onChange={setGeminiKey} visible={showGemini} onToggle={() => setShowGemini((v) => !v)} placeholder="Gemini API key" />
-                  <SecretField label="NVIDIA API Key" value={glmKey} onChange={setGlmKey} visible={showGlm} onToggle={() => setShowGlm((v) => !v)} placeholder="nvapi-..." />
-                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
-                    <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">Fixed NVIDIA endpoint</div>
-                    <div className="mt-1 break-all text-xs font-bold text-slate-700">{NVIDIA_API_BASE_URL}</div>
-                    <div className="mt-1 text-[11px] font-semibold text-slate-500">You only enter the API key. The app manages this URL.</div>
-                  </div>
-                  <div>
-                    <div className="mb-1 flex items-center justify-between gap-2">
-                      <label htmlFor="nvidia-model" className="block text-xs font-extrabold text-slate-600">NVIDIA model</label>
-                      <button type="button" onClick={loadNvidiaModels} disabled={nvidiaModelsBusy} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-slate-600 disabled:opacity-50">
-                        {nvidiaModelsBusy ? 'Loading…' : 'Refresh models'}
-                      </button>
+                  <div className="rounded-2xl border border-indigo-100 bg-indigo-50/70 p-3 space-y-3">
+                    <div className="text-xs font-black text-indigo-950">Active AI Provider Routing</div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <label className="block">
+                        <span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-600">Primary Generator</span>
+                        <select
+                          aria-label="Active AI Provider"
+                          value={activeProvider}
+                          onChange={(event) => {
+                            const next = event.target.value as ActiveProviderMode;
+                            setActiveProvider(next);
+                            if (next !== 'auto') setApiTab(next);
+                            setMessage(null);
+                          }}
+                          className={inputClass}
+                        >
+                          <option value="auto">Auto (NVIDIA + Gemini)</option>
+                          <option value="gemini">Gemini only (Selected model)</option>
+                          <option value="nvidia">NVIDIA only (Selected model)</option>
+                          <option value="openai">OpenAI only</option>
+                          <option value="openrouter">OpenRouter only</option>
+                          <option value="deepseek">DeepSeek only</option>
+                          <option value="groq">Groq only</option>
+                          <option value="anthropic">Anthropic Claude only</option>
+                          <option value="custom">Custom OpenAI API only</option>
+                        </select>
+                      </label>
+                      <label className="block">
+                        <span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-600">QA Reviewer</span>
+                        <select
+                          aria-label="QA Reviewer Provider"
+                          value={qaProvider}
+                          onChange={(event) => { setQaProvider(event.target.value as QaProviderMode); setMessage(null); }}
+                          className={inputClass}
+                        >
+                          <option value="same">Same as generator</option>
+                          <option value="auto">Auto (Dual QA when available)</option>
+                          <option value="gemini">Gemini</option>
+                          <option value="nvidia">NVIDIA</option>
+                          <option value="openai">OpenAI</option>
+                          <option value="openrouter">OpenRouter</option>
+                          <option value="deepseek">DeepSeek</option>
+                          <option value="groq">Groq</option>
+                          <option value="anthropic">Anthropic Claude</option>
+                          <option value="custom">Custom OpenAI API</option>
+                        </select>
+                      </label>
                     </div>
-                    <select id="nvidia-model" value={nvidiaModel} onChange={(event) => { setNvidiaModel(event.target.value); setMessage(null); }} className={inputClass}>
-                      {groupedNvidiaModels.recommended.length > 0 && <optgroup label="Recommended Models">{groupedNvidiaModels.recommended.map((model) => <option key={model.id} value={model.id}>{model.label} · {model.id}</option>)}</optgroup>}
-                      {groupedNvidiaModels.chat.length > 0 && <optgroup label="All Compatible Chat Models">{groupedNvidiaModels.chat.map((model) => <option key={model} value={model}>{model}</option>)}</optgroup>}
-                      {groupedNvidiaModels.vision.length > 0 && <optgroup label="Vision Models">{groupedNvidiaModels.vision.map((model) => <option key={model} value={model}>{model}</option>)}</optgroup>}
-                    </select>
-                    <div className="mt-2 rounded-xl border border-indigo-100 bg-indigo-50 px-3 py-2 text-[11px] font-semibold leading-relaxed text-indigo-800">
-                      GLM 5.2 stays in Recommended Models even when NVIDIA Refresh omits it. Select it, use Test Model to confirm access for your key, then Save Model.
+                    <div className="text-[11px] font-semibold text-indigo-900/80">
+                      Pick a dedicated provider (e.g. Gemini only or NVIDIA only) and check live latest models below before saving.
                     </div>
-                    <div className="mt-2 grid grid-cols-2 gap-2">
-                      <button type="button" onClick={testNvidiaModel} disabled={nvidiaTestBusy} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-extrabold text-slate-700 disabled:opacity-50">{nvidiaTestBusy ? 'Testing…' : 'Test Model'}</button>
-                      <button type="button" onClick={saveApiSettings} className="rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-extrabold text-white">Save Model</button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5 rounded-2xl bg-slate-100 p-1.5" role="tablist" aria-label="AI Providers">
+                    {API_PROVIDER_TABS.map((tab) => {
+                      const active = apiTab === tab.id;
+                      const configured = hasKeyForTab(tab.id);
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => { setApiTab(tab.id); setMessage(null); }}
+                          className={`flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-extrabold transition ${active ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+                        >
+                          <span className={`h-2 w-2 rounded-full ${configured ? 'bg-emerald-500' : 'bg-slate-300'}`} />
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div hidden={apiTab !== 'gemini'} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+                    <SecretField label="Gemini API Key" value={geminiKey} onChange={setGeminiKey} visible={showGemini} onToggle={() => setShowGemini((v) => !v)} placeholder="Gemini API key (AIza...)" />
+                    <div>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label htmlFor="gemini-model" className="block text-xs font-extrabold text-slate-600">Gemini model (Latest first)</label>
+                        <button type="button" onClick={checkLatestGeminiModels} disabled={geminiModelsBusy} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-slate-700 disabled:opacity-50">
+                          {geminiModelsBusy ? 'Checking…' : 'Check latest models'}
+                        </button>
+                      </div>
+                      <select id="gemini-model" value={geminiModel} onChange={(event) => { setGeminiModel(event.target.value); setMessage(null); }} className={inputClass}>
+                        {geminiModels.map((model) => <option key={model} value={model}>{model}</option>)}
+                      </select>
+                      <div className="mt-2 grid grid-cols-2 gap-2">
+                        <button type="button" onClick={testGeminiModel} disabled={geminiTestBusy} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-extrabold text-slate-700 disabled:opacity-50">{geminiTestBusy ? 'Testing…' : 'Test Gemini Model'}</button>
+                        <button type="button" onClick={saveApiSettings} className="rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-extrabold text-white">Save Gemini</button>
+                      </div>
                     </div>
-                    <div className="mt-2 text-[11px] font-semibold text-slate-500">Used by Create, Library, Listen and Knowledge. Only chat-compatible models are selectable.</div>
                   </div>
-                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
-                    <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">Advanced NVIDIA services</div>
-                    <div className="mt-2 grid gap-2 sm:grid-cols-2">{ADVANCED_NVIDIA_SERVICES.map((service) => <div key={service.id} className="rounded-xl bg-white p-2.5"><div className="text-xs font-black text-slate-800">{service.label}</div><div className="mt-0.5 break-all text-[10px] font-semibold text-slate-500">{service.id}</div><div className="mt-1 text-[10px] font-semibold text-slate-400">{service.use}</div></div>)}</div>
-                    <div className="mt-2 text-[10px] font-semibold text-slate-500">These require specialized endpoints and are intentionally not mixed into the chat-model dropdown.</div>
+
+                  <div hidden={apiTab !== 'nvidia'} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
+                    <SecretField label="NVIDIA API Key" value={glmKey} onChange={setGlmKey} visible={showGlm} onToggle={() => setShowGlm((v) => !v)} placeholder="nvapi-..." />
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">Fixed NVIDIA endpoint</div>
+                      <div className="mt-1 break-all text-xs font-bold text-slate-700">{NVIDIA_API_BASE_URL}</div>
+                      <div className="mt-1 text-[11px] font-semibold text-slate-500">You only enter the API key. The app manages this URL.</div>
+                    </div>
+                    <div>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <label htmlFor="nvidia-model" className="block text-xs font-extrabold text-slate-600">NVIDIA model</label>
+                        <button type="button" onClick={loadNvidiaModels} disabled={nvidiaModelsBusy} className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-slate-600 disabled:opacity-50">
+                          {nvidiaModelsBusy ? 'Loading…' : 'Refresh models'}
+                        </button>
+                      </div>
+                      <select id="nvidia-model" value={nvidiaModel} onChange={(event) => { setNvidiaModel(event.target.value); setMessage(null); }} className={inputClass}>
+                        {groupedNvidiaModels.recommended.length > 0 && <optgroup label="Recommended Models">{groupedNvidiaModels.recommended.map((model) => <option key={model.id} value={model.id}>{model.label} · {model.id}</option>)}</optgroup>}
+                        {groupedNvidiaModels.chat.length > 0 && <optgroup label="All Compatible Chat Models">{groupedNvidiaModels.chat.map((model) => <option key={model} value={model}>{model}</option>)}</optgroup>}
+                        {groupedNvidiaModels.vision.length > 0 && <optgroup label="Vision Models">{groupedNvidiaModels.vision.map((model) => <option key={model} value={model}>{model}</option>)}</optgroup>}
+                      </select>
+                      <div className="mt-2 rounded-xl border border-indigo-100 bg-indigo-50 px-3 py-2 text-[11px] font-semibold leading-relaxed text-indigo-800">
+                        GLM 5.2 stays in Recommended Models even when NVIDIA Refresh omits it. Select it, use Test Model to confirm access for your key, then Save Model.
+                      </div>
+                      <div className="mt-2 grid grid-cols-2 gap-2">
+                        <button type="button" onClick={testNvidiaModel} disabled={nvidiaTestBusy} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-extrabold text-slate-700 disabled:opacity-50">{nvidiaTestBusy ? 'Testing…' : 'Test Model'}</button>
+                        <button type="button" onClick={saveApiSettings} className="rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-extrabold text-white">Save Model</button>
+                      </div>
+                      <div className="mt-2 text-[11px] font-semibold text-slate-500">Used by Create, Library, Listen and Knowledge. Only chat-compatible models are selectable.</div>
+                    </div>
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">Advanced NVIDIA services</div>
+                      <div className="mt-2 grid gap-2 sm:grid-cols-2">{ADVANCED_NVIDIA_SERVICES.map((service) => <div key={service.id} className="rounded-xl bg-white p-2.5"><div className="text-xs font-black text-slate-800">{service.label}</div><div className="mt-0.5 break-all text-[10px] font-semibold text-slate-500">{service.id}</div><div className="mt-1 text-[10px] font-semibold text-slate-400">{service.use}</div></div>)}</div>
+                      <div className="mt-2 text-[10px] font-semibold text-slate-500">These require specialized endpoints and are intentionally not mixed into the chat-model dropdown.</div>
+                    </div>
                   </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-extrabold text-slate-600">Cloudflare Account ID</label>
-                    <input value={cfAccountId} onChange={(e) => setCfAccountId(e.target.value)} placeholder="Account ID" className={inputClass} />
+
+                  {EXTRA_PROVIDER_IDS.map((id) => {
+                    const meta = PROVIDER_META[id];
+                    const cfg = extraProviders[id] || { apiKey: '', model: meta.defaultModel, baseUrl: '' };
+                    const models = extraModelLists[id] || [];
+                    return (
+                      <div key={id} hidden={apiTab !== id} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-sm font-black text-slate-900">{meta.label}</div>
+                          {meta.baseUrl && <span className="truncate text-[10px] font-semibold text-slate-400">{meta.baseUrl}</span>}
+                        </div>
+                        {id === 'custom' && (
+                          <label className="block">
+                            <span className="mb-1 block text-xs font-extrabold text-slate-600">Base URL (https://.../v1)</span>
+                            <input
+                              value={cfg.baseUrl || ''}
+                              onChange={(event) => setExtraProviders((prev) => ({ ...prev, [id]: { ...cfg, baseUrl: event.target.value } }))}
+                              placeholder="https://api.example.com/v1"
+                              className={inputClass}
+                            />
+                          </label>
+                        )}
+                        <SecretField
+                          label={`${meta.label} API Key`}
+                          value={cfg.apiKey}
+                          onChange={(value) => setExtraProviders((prev) => ({ ...prev, [id]: { ...cfg, apiKey: value } }))}
+                          visible={Boolean(showExtraKey[id])}
+                          onToggle={() => setShowExtraKey((prev) => ({ ...prev, [id]: !prev[id] }))}
+                          placeholder={meta.keyPlaceholder}
+                        />
+                        <div>
+                          <div className="mb-1 flex items-center justify-between gap-2">
+                            <label htmlFor={`provider-model-${id}`} className="block text-xs font-extrabold text-slate-600">Model</label>
+                            <button
+                              type="button"
+                              onClick={() => void checkLatestExtraModels(id)}
+                              disabled={Boolean(extraBusy)}
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[10px] font-extrabold text-slate-700 disabled:opacity-50"
+                            >
+                              {extraBusy === `models:${id}` ? 'Checking…' : 'Check latest models'}
+                            </button>
+                          </div>
+                          {models.length > 0 && (
+                            <select
+                              id={`provider-model-${id}`}
+                              value={models.includes(cfg.model) ? cfg.model : '__custom__'}
+                              onChange={(event) => {
+                                if (event.target.value !== '__custom__') {
+                                  setExtraProviders((prev) => ({ ...prev, [id]: { ...cfg, model: event.target.value } }));
+                                }
+                              }}
+                              className={inputClass}
+                            >
+                              {models.map((model) => <option key={model} value={model}>{model}</option>)}
+                              <option value="__custom__">Custom model ID…</option>
+                            </select>
+                          )}
+                          <input
+                            aria-label={`${meta.label} model ID`}
+                            value={cfg.model}
+                            onChange={(event) => setExtraProviders((prev) => ({ ...prev, [id]: { ...cfg, model: event.target.value } }))}
+                            placeholder={meta.defaultModel || 'Enter model ID (e.g. gpt-6.2-sol)'}
+                            className={`${inputClass} ${models.length > 0 ? 'mt-2' : ''}`}
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button type="button" onClick={() => void testExtraProviderModel(id)} disabled={Boolean(extraBusy)} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-extrabold text-slate-700 disabled:opacity-50">
+                            {extraBusy === `test:${id}` ? 'Testing…' : 'Test Model'}
+                          </button>
+                          <button type="button" onClick={saveApiSettings} className="rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-extrabold text-white">Save Provider</button>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <div hidden={apiTab !== 'cloudflare'} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+                    <div>
+                      <label className="mb-1 block text-xs font-extrabold text-slate-600">Cloudflare Account ID</label>
+                      <input value={cfAccountId} onChange={(e) => setCfAccountId(e.target.value)} placeholder="Account ID" className={inputClass} />
+                    </div>
+                    <SecretField label="Cloudflare API Token" value={cfToken} onChange={setCfToken} visible={showCfToken} onToggle={() => setShowCfToken((v) => !v)} placeholder="API token" />
                   </div>
-                  <SecretField label="Cloudflare API Token" value={cfToken} onChange={setCfToken} visible={showCfToken} onToggle={() => setShowCfToken((v) => !v)} placeholder="API token" />
+
                   <button type="button" onClick={saveApiSettings} className="w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-extrabold text-white">Save API Settings</button>
                   <div className="rounded-xl bg-amber-50 p-3 text-xs font-semibold leading-relaxed text-amber-800">
-                    These provider keys stay in this app's local storage on this device. Supabase secret keys are not stored here.
+                    These provider keys stay in this app's local storage on this device (and encrypted in your Telegram automation Vault when running Auto). Supabase secret keys are not stored here.
                   </div>
                 </div>
               )}
@@ -526,5 +847,3 @@ const RangeRow: React.FC<{
     <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-full accent-indigo-600" />
   </div>
 );
-
-

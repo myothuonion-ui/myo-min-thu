@@ -71,7 +71,7 @@ export const TelegramStudioWorkspace: React.FC = () => {
       </div>
     </section>
     <nav className="studio-tabs" aria-label="Telegram Studio sections">{(['plans','queue','preview','channel'] as const).map((id)=><button type="button" aria-current={tab===id?'page':undefined} className={tab===id?'is-active':''} key={id} onClick={()=>{setTab(id);void refresh();}}>{id==='channel'?'Connection':id[0].toUpperCase()+id.slice(1)}</button>)}</nav>
-    <section hidden={tab!=='plans'} className="studio-panel"><TelegramAutomationPanel section="plan" onPreview={()=>{setTab('preview');void refresh();}} /></section>
+    <section hidden={tab!=='plans'} className="studio-panel"><TelegramAutomationPanel section="plan" onPreview={()=>{setTab('preview');void refresh();}} onAutoSend={()=>{setTab('queue');void refresh();}} /></section>
     <section hidden={tab!=='channel'} className="studio-panel"><TelegramAutomationPanel section="connection" /></section>
     {(tab==='queue'||tab==='preview') && <section className="space-y-4">
       <div className="studio-panel"><h2 className="text-base font-bold">{tab==='preview'?'Review before publishing':'Publication queue'}</h2><p className="mt-1 text-xs leading-6 text-slate-500">{tab==='preview'?'Generated previews stay here until you choose Publish. Edit any unsent card and recheck it.':'Late posts are held after 15 minutes. Resume by reviewing the run and choosing a new future time.'}</p>

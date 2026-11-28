@@ -2,6 +2,18 @@ import { renderQuestionCardPng, renderQuestionCardSvg, renderStudioCardPngs } fr
 import { normalizeStudioSettings, renderStudioPages, studioTextParts, type StudioSettings } from './studio-layout.ts';
 import { isTelegramBotToken, normalizeTelegramDestination, telegramTokenHash, TelegramConnectionError } from './telegram-connection.ts';
 import { GEMINI_TEXT_MODELS, sanitizeProviderApiKey } from './gemini-models.ts';
+import {
+  AI_PROVIDER_IDS,
+  EXTRA_PROVIDER_IDS,
+  PROVIDER_META,
+  sanitizeModelId,
+  sanitizeProviderBaseUrl,
+  type ActiveProviderMode,
+  type AiProviderId,
+  type ExtraProviderConfig,
+  type ExtraProviderId,
+  type QaProviderMode,
+} from './ai-providers.ts';
 
 const SUPABASE_URL = (Deno.env.get('SUPABASE_URL') || '').replace(/\/$/, '');
 const LEGACY_SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
@@ -127,6 +139,8 @@ export interface ScheduleRecord {
   enabled: boolean;
   paused?: boolean;
   studio_settings?: StudioSettings;
+  include_textbook?: boolean;
+  include_knowledge?: boolean;
   timezone: 'Asia/Seoul' | 'Asia/Yangon' | 'UTC';
   local_time: string;
   post_times: string[];
@@ -191,6 +205,11 @@ export function normalizeScheduleInput(input: any, owner: { id: string; email: s
     throw new Error('Listening needs an audio quiz. Choose Auto or Telegram quiz for schedules with listening questions.');
   }
 
+  const includeTextbook = input?.includeTextbook !== false;
+  const includeKnowledge = input?.includeKnowledge !== false;
+  if (!includeTextbook && !includeKnowledge) {
+    throw new Error('Select Official textbook, Verified knowledge, or both.');
+  }
   const id = /^[0-9a-f-]{36}$/i.test(String(input?.id || '')) ? String(input.id) : undefined;
   return {
     ...(id ? { id } : {}),
@@ -199,6 +218,8 @@ export function normalizeScheduleInput(input: any, owner: { id: string; email: s
     name,
     enabled: input?.enabled !== false,
     paused: input?.paused === true,
+    include_textbook: includeTextbook,
+    include_knowledge: includeKnowledge,
     ...(input?.studioSettings ? { studio_settings: normalizeStudioSettings(input.studioSettings) } : {}),
     timezone,
     local_time: localTime,
@@ -223,6 +244,8 @@ export function scheduleToClient(row: ScheduleRecord) {
     name: row.name,
     enabled: row.enabled,
     paused: row.paused === true,
+    includeTextbook: row.include_textbook !== false,
+    includeKnowledge: row.include_knowledge !== false,
     studioSettings: row.studio_settings?.version === 1 ? normalizeStudioSettings(row.studio_settings) : undefined,
     timezone: row.timezone,
     localTime: String(row.local_time || '').slice(0, 5),
@@ -330,6 +353,7 @@ export interface ConnectionRecord {
   channel_title?: string | null;
   gemini_ready: boolean;
   nvidia_ready: boolean;
+  provider_ready?: boolean;
   updated_at?: string | null;
 }
 
@@ -337,20 +361,70 @@ export interface AutomationConfiguration {
   telegramToken: string;
   telegramChatId: string;
   geminiKey: string;
+  geminiModel: string;
   nvidiaKey: string;
   nvidiaModel: string;
+  activeProvider: ActiveProviderMode;
+  qaProvider: QaProviderMode;
+  providers: Record<ExtraProviderId, ExtraProviderConfig>;
   telegram: boolean;
   gemini: boolean;
   nvidia: boolean;
   ready: boolean;
 }
 
+function defaultExtraProviders(): Record<ExtraProviderId, ExtraProviderConfig> {
+  return {
+    openai: { apiKey: '', model: PROVIDER_META.openai.defaultModel },
+    openrouter: { apiKey: '', model: PROVIDER_META.openrouter.defaultModel },
+    deepseek: { apiKey: '', model: PROVIDER_META.deepseek.defaultModel },
+    groq: { apiKey: '', model: PROVIDER_META.groq.defaultModel },
+    anthropic: { apiKey: '', model: PROVIDER_META.anthropic.defaultModel },
+    custom: { apiKey: '', model: '', baseUrl: '' },
+  };
+}
+
+function normalizeExtraProviders(raw: any, existing?: Record<ExtraProviderId, ExtraProviderConfig>) {
+  const next = defaultExtraProviders();
+  for (const id of EXTRA_PROVIDER_IDS) {
+    const incoming = raw?.[id];
+    const prev = existing?.[id];
+    const apiKey = sanitizeProviderApiKey(incoming?.apiKey) || sanitizeProviderApiKey(prev?.apiKey);
+    const model = sanitizeModelId(incoming?.model, prev?.model || next[id].model);
+    next[id] = {
+      apiKey,
+      model,
+      ...(id === 'custom' ? { baseUrl: sanitizeProviderBaseUrl(incoming?.baseUrl) || prev?.baseUrl || '' } : {}),
+    };
+  }
+  return next;
+}
+
+function hasAnyConfiguredTextProvider(config: {
+  geminiKey: string;
+  nvidiaKey: string;
+  activeProvider: ActiveProviderMode;
+  providers: Record<ExtraProviderId, ExtraProviderConfig>;
+}): boolean {
+  const hasGemini = config.geminiKey.length >= 20;
+  const hasNvidia = config.nvidiaKey.length >= 20;
+  const hasExtra = (id: ExtraProviderId) => {
+    const entry = config.providers[id];
+    if (!entry || entry.apiKey.length < 10 || !sanitizeModelId(entry.model)) return false;
+    return id === 'custom' ? Boolean(sanitizeProviderBaseUrl(entry.baseUrl)) : true;
+  };
+  if (config.activeProvider === 'gemini') return hasGemini;
+  if (config.activeProvider === 'nvidia') return hasNvidia;
+  if (config.activeProvider !== 'auto') return hasExtra(config.activeProvider as ExtraProviderId);
+  return hasGemini || hasNvidia || EXTRA_PROVIDER_IDS.some(hasExtra);
+}
+
 export async function getUserConnection(ownerId: string): Promise<ConnectionRecord | null> {
-  const rows = await adminRest(`telegram_user_connections?select=owner_id,name,bot_username,destination_label,channel_title,gemini_ready,nvidia_ready,updated_at&owner_id=eq.${ownerId}&limit=1`);
+  const rows = await adminRest(`telegram_user_connections?select=owner_id,name,bot_username,destination_label,channel_title,gemini_ready,nvidia_ready,provider_ready,updated_at&owner_id=eq.${ownerId}&limit=1`);
   return Array.isArray(rows) ? rows[0] || null : null;
 }
 
-async function getUserConnectionSecret(ownerId: string): Promise<Record<string, string> | null> {
+async function getUserConnectionSecret(ownerId: string): Promise<Record<string, any> | null> {
   const payload = await adminRest('rpc/telegram_get_user_connection_secret', {
     method: 'POST',
     body: JSON.stringify({ p_owner_id: ownerId }),
@@ -369,18 +443,31 @@ export async function automationConfiguration(ownerId: string): Promise<Automati
   const telegramToken = cleanText(secret?.telegramToken, 256);
   const telegramChatId = cleanText(secret?.telegramChatId, 128);
   const geminiKey = sanitizeProviderApiKey(secret?.geminiKey);
+  const geminiModel = sanitizeModelId(secret?.geminiModel, PROVIDER_META.gemini.defaultModel);
   const nvidiaKey = sanitizeProviderApiKey(secret?.nvidiaKey);
   const nvidiaModel = cleanText(secret?.nvidiaModel, 128) || 'google/gemma-4-31b-it';
+  const activeProvider: ActiveProviderMode = secret?.activeProvider === 'auto' || AI_PROVIDER_IDS.includes(secret?.activeProvider)
+    ? secret.activeProvider
+    : 'auto';
+  const qaProvider: QaProviderMode = secret?.qaProvider === 'same' || secret?.qaProvider === 'auto' || AI_PROVIDER_IDS.includes(secret?.qaProvider)
+    ? secret.qaProvider
+    : 'same';
+  const providers = normalizeExtraProviders(secret?.providers);
+  const hasProvider = hasAnyConfiguredTextProvider({ geminiKey, nvidiaKey, activeProvider, providers });
   return {
     telegramToken,
     telegramChatId,
     geminiKey,
+    geminiModel,
     nvidiaKey,
     nvidiaModel,
+    activeProvider,
+    qaProvider,
+    providers,
     telegram: Boolean(telegramToken && telegramChatId),
     gemini: geminiKey.length >= 20,
     nvidia: nvidiaKey.length >= 20,
-    ready: Boolean(telegramToken && telegramChatId && geminiKey.length >= 20 && nvidiaKey.length >= 20),
+    ready: Boolean(telegramToken && telegramChatId && hasProvider),
   };
 }
 
@@ -394,16 +481,28 @@ export async function connectTelegramBot(input: any, previousOwnerId?: string) {
   const owner = Array.isArray(owners) ? owners[0]?.owner_id : null;
   const existing = owner ? await automationConfiguration(owner) : previous;
   const geminiKey = sanitizeProviderApiKey(input?.geminiApiKey) || existing?.geminiKey || '';
+  const geminiModel = sanitizeModelId(input?.geminiModel, existing?.geminiModel || PROVIDER_META.gemini.defaultModel);
   const nvidiaKey = sanitizeProviderApiKey(input?.nvidiaApiKey) || existing?.nvidiaKey || '';
   const nvidiaModel = cleanText(input?.nvidiaModel,128) || existing?.nvidiaModel || 'google/gemma-4-31b-it';
+  const activeProvider: ActiveProviderMode = input?.activeProvider === 'auto' || AI_PROVIDER_IDS.includes(input?.activeProvider)
+    ? input.activeProvider
+    : (existing?.activeProvider || 'auto');
+  const qaProvider: QaProviderMode = input?.qaProvider === 'same' || input?.qaProvider === 'auto' || AI_PROVIDER_IDS.includes(input?.qaProvider)
+    ? input.qaProvider
+    : (existing?.qaProvider || 'same');
+  const providers = normalizeExtraProviders(input?.providers, existing?.providers);
+  const providerReady = hasAnyConfiguredTextProvider({ geminiKey, nvidiaKey, activeProvider, providers });
   const ownerId = await adminRest('rpc/telegram_connect_bot', { method:'POST',body:JSON.stringify({
     p_bot_id:bot.id,p_token_hash:await telegramTokenHash(telegramToken),
-    p_secret_payload:JSON.stringify({version:3,telegramToken,telegramChatId:String(chat.id),geminiKey,nvidiaKey,nvidiaModel}),
+    p_secret_payload:JSON.stringify({version:4,telegramToken,telegramChatId:String(chat.id),geminiKey,geminiModel,nvidiaKey,nvidiaModel,activeProvider,qaProvider,providers}),
     p_bot_username:bot.username ? `@${cleanText(bot.username,64)}` : null,
     p_destination_label:chat.username ? `@${cleanText(chat.username,64)}` : String(chat.id),
     p_channel_title:cleanText(chat.title || chat.username,160),p_legacy_owner_id:previousOwnerId || null,
   }) });
   if (typeof ownerId !== 'string' || !/^[0-9a-f-]{36}$/i.test(ownerId)) throw new Error('Unable to save the Telegram connection.');
+  if (providerReady) {
+    await adminRest(`telegram_user_connections?owner_id=eq.${ownerId}`, { method: 'PATCH', body: JSON.stringify({ provider_ready: true }) }).catch(() => null);
+  }
   return ownerId;
 }
 
@@ -426,17 +525,34 @@ export async function syncUserAutomationKeys(ownerId: string, input: any) {
   const existing = await automationConfiguration(ownerId);
   if (!existing.telegram) throw new Error('Connect your Telegram bot and channel first.');
   const geminiKey=sanitizeProviderApiKey(input?.geminiApiKey) || existing.geminiKey;
+  const geminiModel=sanitizeModelId(input?.geminiModel, existing.geminiModel);
   const nvidiaKey=sanitizeProviderApiKey(input?.nvidiaApiKey) || existing.nvidiaKey;
   const nvidiaModel=cleanText(input?.nvidiaModel,128) || existing.nvidiaModel;
   if (!/^[\w./-]{3,128}$/.test(nvidiaModel)) throw new Error('Choose a valid NVIDIA model in API Keys.');
-  if (geminiKey===existing.geminiKey && nvidiaKey===existing.nvidiaKey && nvidiaModel===existing.nvidiaModel) return;
+  const activeProvider: ActiveProviderMode = input?.activeProvider === 'auto' || AI_PROVIDER_IDS.includes(input?.activeProvider)
+    ? input.activeProvider
+    : existing.activeProvider;
+  const qaProvider: QaProviderMode = input?.qaProvider === 'same' || input?.qaProvider === 'auto' || AI_PROVIDER_IDS.includes(input?.qaProvider)
+    ? input.qaProvider
+    : existing.qaProvider;
+  const providers = normalizeExtraProviders(input?.providers, existing.providers);
+  const unchanged =
+    geminiKey === existing.geminiKey &&
+    geminiModel === existing.geminiModel &&
+    nvidiaKey === existing.nvidiaKey &&
+    nvidiaModel === existing.nvidiaModel &&
+    activeProvider === existing.activeProvider &&
+    qaProvider === existing.qaProvider &&
+    JSON.stringify(providers) === JSON.stringify(existing.providers);
+  if (unchanged) return;
+  const providerReady = hasAnyConfiguredTextProvider({ geminiKey, nvidiaKey, activeProvider, providers });
   const connection=await getUserConnection(ownerId);
   await adminRest('rpc/telegram_store_user_connection',{method:'POST',body:JSON.stringify({
-    p_owner_id:ownerId,p_secret_payload:JSON.stringify({...existing,version:3,geminiKey,nvidiaKey,nvidiaModel}),
+    p_owner_id:ownerId,p_secret_payload:JSON.stringify({...existing,version:4,geminiKey,geminiModel,nvidiaKey,nvidiaModel,activeProvider,qaProvider,providers}),
     p_name:connection?.name,p_bot_username:connection?.bot_username,
     p_destination_label:connection?.destination_label,p_channel_title:connection?.channel_title,
   })});
-  await adminRest(`telegram_user_connections?owner_id=eq.${ownerId}`,{method:'PATCH',body:JSON.stringify({nvidia_ready:nvidiaKey.length>=20})});
+  await adminRest(`telegram_user_connections?owner_id=eq.${ownerId}`,{method:'PATCH',body:JSON.stringify({nvidia_ready:nvidiaKey.length>=20,provider_ready:providerReady})});
 }
 
 export async function deleteUserAutomationConnection(ownerId: string) {
@@ -467,22 +583,75 @@ interface GeneratedQuestion {
   vocabulary?: Array<{ word: string; meaning: string }>;
 }
 
-async function chapterContext(chapter: number) {
+export async function listChapterSources() {
+  const [chapters, pages, items] = await Promise.all([
+    allProgressRows('chapters?select=chapter_number,title_ko,title_mm&order=chapter_number.asc'),
+    allProgressRows('chapter_textbook_pages?select=chapter_number&is_generation_context=eq.true&order=chapter_number.asc'),
+    allProgressRows('chapter_knowledge_items?select=chapter_number&status=in.(verified,active)&order=chapter_number.asc'),
+  ]);
+  const textbookCounts = new Map<number, number>();
+  const knowledgeCounts = new Map<number, number>();
+  for (const row of pages) {
+    const ch = Number(row?.chapter_number);
+    if (ch >= 1 && ch <= 60) textbookCounts.set(ch, (textbookCounts.get(ch) || 0) + 1);
+  }
+  for (const row of items) {
+    const ch = Number(row?.chapter_number);
+    if (ch >= 1 && ch <= 60) knowledgeCounts.set(ch, (knowledgeCounts.get(ch) || 0) + 1);
+  }
+  const chapterMap = new Map<number, any>();
+  for (const row of chapters) chapterMap.set(Number(row?.chapter_number), row);
+  return {
+    chapters: Array.from({ length: 60 }, (_, idx) => {
+      const ch = idx + 1;
+      const meta = chapterMap.get(ch);
+      return {
+        chapter: ch,
+        titleKo: cleanText(meta?.title_ko, 160),
+        titleMm: cleanText(meta?.title_mm, 160),
+        textbookPageCount: textbookCounts.get(ch) || 0,
+        knowledgeCount: knowledgeCounts.get(ch) || 0,
+      };
+    }),
+  };
+}
+
+export async function chapterContext(
+  chapter: number,
+  options: { includeTextbook?: boolean; includeKnowledge?: boolean } = {},
+) {
+  const includeTextbook = options.includeTextbook !== false;
+  const includeKnowledge = options.includeKnowledge !== false;
+  if (!includeTextbook && !includeKnowledge) {
+    throw new Error('Select Official textbook, Verified knowledge, or both.');
+  }
   const [chapters, pages, items] = await Promise.all([
     adminRest(`chapters?select=chapter_number,book,title_ko,title_mm,section_name&chapter_number=eq.${chapter}&limit=1`),
-    adminRest(`chapter_textbook_pages?select=page_in_chapter,section_type,content_text&chapter_number=eq.${chapter}&is_generation_context=eq.true&order=page_in_chapter.asc&limit=20`),
-    adminRest(`chapter_knowledge_items?select=knowledge_type,label_ko,label_mm,content_ko,content_mm,examples,difficulty&chapter_number=eq.${chapter}&status=in.(verified,active)&order=priority.asc&limit=180`),
+    includeTextbook
+      ? adminRest(`chapter_textbook_pages?select=page_in_chapter,section_type,content_text&chapter_number=eq.${chapter}&is_generation_context=eq.true&order=page_in_chapter.asc&limit=20`)
+      : Promise.resolve([]),
+    includeKnowledge
+      ? adminRest(`chapter_knowledge_items?select=knowledge_type,label_ko,label_mm,content_ko,content_mm,examples,difficulty&chapter_number=eq.${chapter}&status=in.(verified,active)&order=priority.asc&limit=180`)
+      : Promise.resolve([]),
   ]);
   const chapterRow = Array.isArray(chapters) ? chapters[0] : null;
   const pageRows = Array.isArray(pages) ? pages : [];
   const itemRows = Array.isArray(items) ? items : [];
-  if (!chapterRow || (!pageRows.length && !itemRows.length)) throw new Error(`Chapter ${chapter} has no approved source material.`);
-  const source = [
+  if (!chapterRow || (!pageRows.length && !itemRows.length)) {
+    throw new Error(`Chapter ${chapter} has no approved ${includeTextbook && includeKnowledge ? 'source material' : includeTextbook ? 'official textbook source' : 'verified knowledge'}.`);
+  }
+  const parts: string[] = [
     `Chapter ${chapter}: ${cleanText(chapterRow.title_ko)} / ${cleanText(chapterRow.title_mm)}`,
-    ...pageRows.map((page: any) => `[Official page ${page.page_in_chapter}, ${cleanText(page.section_type)}]\n${String(page.content_text || '')}`),
-    '[Verified knowledge]',
-    ...itemRows.map((item: any) => `[${cleanText(item.knowledge_type)}] ${cleanText(item.label_ko)} — ${cleanText(item.content_ko || item.content_mm)} ${JSON.stringify(item.examples || []).slice(0, 800)}`),
-  ].join('\n\n').slice(0, 55_000);
+  ];
+  if (includeTextbook && pageRows.length) {
+    parts.push('--- OFFICIAL TEXTBOOK ---');
+    parts.push(...pageRows.map((page: any) => `[Official page ${page.page_in_chapter}, ${cleanText(page.section_type)}]\n${String(page.content_text || '')}`));
+  }
+  if (includeKnowledge && itemRows.length) {
+    parts.push('[Verified knowledge]');
+    parts.push(...itemRows.map((item: any) => `[${cleanText(item.knowledge_type)}] ${cleanText(item.label_ko)} — ${cleanText(item.content_ko || item.content_mm)} ${JSON.stringify(item.examples || []).slice(0, 800)}`));
+  }
+  const source = parts.join('\n\n').slice(0, 55_000);
   return { chapter: chapterRow, source };
 }
 
@@ -522,9 +691,9 @@ function extractGeminiText(payload: any) {
   return (payload?.candidates?.[0]?.content?.parts || []).map((part: any) => part?.text || '').join('').trim();
 }
 
-export async function callGeminiJson(prompt: string, apiKey: string, image?: Uint8Array) {
+export async function callGeminiJson(prompt: string, apiKey: string, image?: Uint8Array, preferredModel?: string) {
   const configured = cleanText(Deno.env.get('GEMINI_MODEL'), 120);
-  const models = [...new Set([configured, ...GEMINI_TEXT_MODELS].filter(Boolean))];
+  const models = [...new Set([sanitizeModelId(preferredModel), configured, ...GEMINI_TEXT_MODELS].filter(Boolean))];
   let lastError = '';
   for (const model of models) {
     try {
@@ -564,31 +733,119 @@ export async function callGeminiJson(prompt: string, apiKey: string, image?: Uin
 
 class TelegramGeminiError extends Error {}
 
-async function callNvidiaJson(prompt: string, config: AutomationConfiguration) {
-  const response = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+function resolveProviderTarget(config: AutomationConfiguration, provider: AiProviderId) {
+  if (provider === 'gemini') {
+    if (config.geminiKey.length < 20) return null;
+    return { provider: 'gemini' as const, apiKey: config.geminiKey, model: config.geminiModel || PROVIDER_META.gemini.defaultModel, baseUrl: PROVIDER_META.gemini.baseUrl };
+  }
+  if (provider === 'nvidia') {
+    if (config.nvidiaKey.length < 20) return null;
+    return { provider: 'nvidia' as const, apiKey: config.nvidiaKey, model: config.nvidiaModel || PROVIDER_META.nvidia.defaultModel, baseUrl: PROVIDER_META.nvidia.baseUrl };
+  }
+  const extra = config.providers?.[provider];
+  if (!extra || extra.apiKey.length < 10) return null;
+  const model = sanitizeModelId(extra.model, PROVIDER_META[provider].defaultModel);
+  const baseUrl = provider === 'custom' ? sanitizeProviderBaseUrl(extra.baseUrl) : PROVIDER_META[provider].baseUrl;
+  if (!model || !baseUrl) return null;
+  return { provider, apiKey: extra.apiKey, model, baseUrl };
+}
+
+function selectProviderForRole(config: AutomationConfiguration, role: 'generate' | 'review') {
+  const order: AiProviderId[] = [];
+  if (role === 'review' && config.qaProvider && config.qaProvider !== 'same' && config.qaProvider !== 'auto') {
+    order.push(config.qaProvider);
+  }
+  if (config.activeProvider && config.activeProvider !== 'auto') {
+    order.push(config.activeProvider);
+  }
+  order.push('gemini', 'nvidia', ...EXTRA_PROVIDER_IDS);
+  for (const id of order) {
+    const resolved = resolveProviderTarget(config, id);
+    if (resolved) return resolved;
+  }
+  return null;
+}
+
+function selectSecondReviewer(config: AutomationConfiguration, primaryProvider: AiProviderId) {
+  if (config.qaProvider !== 'auto' && config.qaProvider !== 'same' && config.qaProvider !== primaryProvider) {
+    const explicit = resolveProviderTarget(config, config.qaProvider);
+    if (explicit) return explicit;
+  }
+  if (config.activeProvider !== 'auto' && config.qaProvider === 'same') return null;
+  for (const id of ['nvidia', 'gemini', ...EXTRA_PROVIDER_IDS] as AiProviderId[]) {
+    if (id === primaryProvider) continue;
+    const candidate = resolveProviderTarget(config, id);
+    if (candidate) return candidate;
+  }
+  return null;
+}
+
+async function callSingleProviderJson(
+  target: { provider: AiProviderId; apiKey: string; model: string; baseUrl: string },
+  prompt: string,
+  systemPrompt: string,
+  image?: Uint8Array,
+) {
+  if (target.provider === 'gemini') {
+    const raw = await callGeminiJson(prompt, target.apiKey, image, target.model);
+    return parseJson(raw);
+  }
+  if (target.provider === 'anthropic') {
+    const response = await fetch(`${target.baseUrl}/messages`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(35_000),
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': target.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: target.model,
+        max_tokens: 4096,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: prompt }],
+      }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(cleanText(payload?.error?.message || `Anthropic failed (${response.status})`, 500));
+    const text = (Array.isArray(payload?.content) ? payload.content : [])
+      .filter((item: any) => item?.type === 'text')
+      .map((item: any) => String(item?.text || ''))
+      .join('')
+      .trim();
+    if (!text) throw new Error('Anthropic returned no text.');
+    return parseJson(text);
+  }
+  const body: Record<string, unknown> = {
+    model: target.model,
+    temperature: 0.25,
+    max_tokens: 4096,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: prompt },
+    ],
+  };
+  if (['openai', 'deepseek', 'groq'].includes(target.provider)) {
+    body.response_format = { type: 'json_object' };
+  }
+  const response = await fetch(`${target.baseUrl}/chat/completions`, {
     method: 'POST',
     signal: AbortSignal.timeout(35_000),
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.nvidiaKey}` },
-    body: JSON.stringify({
-      model: config.nvidiaModel,
-      temperature: 0.1,
-      max_tokens: 4096,
-      messages: [
-        { role: 'system', content: 'You independently review EPS-TOPIK questions. Return one valid JSON object only. Never assume the provided correct answer is correct.' },
-        { role: 'user', content: prompt },
-      ],
-    }),
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${target.apiKey}` },
+    body: JSON.stringify(body),
   });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(cleanText(payload?.error?.message || `NVIDIA review failed (${response.status})`, 500));
+  if (!response.ok) throw new Error(cleanText(payload?.error?.message || `${PROVIDER_META[target.provider].label} failed (${response.status})`, 500));
   const content = payload?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string' || !content.trim()) throw new Error('NVIDIA reviewer returned no text.');
+  if (typeof content !== 'string' || !content.trim()) throw new Error(`${PROVIDER_META[target.provider].label} returned no text.`);
   return parseJson(content);
 }
 
 function parseJson(text: string) {
   const cleaned = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-  return JSON.parse(cleaned);
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  return JSON.parse(start >= 0 && end >= start ? cleaned.slice(start, end + 1) : cleaned);
 }
 
 export function normalizeGeneratedQuestion(raw: any): GeneratedQuestion | null {
@@ -635,38 +892,68 @@ export function validateStudioEditInput(raw: any) {
   return normalized;
 }
 
-export async function reviewEditedStudioQuestion(raw: any, chapter: number, config: AutomationConfiguration) {
+export async function reviewEditedStudioQuestion(raw: any, chapter: number, config: AutomationConfiguration, schedule?: ScheduleRecord) {
   const normalized = validateStudioEditInput(raw);
-  const context = await chapterContext(chapter);
+  const context = await chapterContext(chapter, {
+    includeTextbook: schedule?.include_textbook !== false,
+    includeKnowledge: schedule?.include_knowledge !== false,
+  });
   const approved = await reviewQuestions([normalized], context.source, config);
   if (approved.length !== 1) throw new Error('AI QA rejected the edited question. Correct the answer, choices or explanation and try again.');
   return approved[0];
 }
 
 async function reviewQuestions(items: GeneratedQuestion[], source: string, config: AutomationConfiguration) {
+  const primary = selectProviderForRole(config, 'review');
+  if (!primary) throw new Error('Configure an AI provider API key in Settings before reviewing questions.');
+  const secondary = selectSecondReviewer(config, primary.provider);
+  const qaSystem = 'You independently review EPS-TOPIK questions. Return one valid JSON object only. Never assume the provided correct answer is correct.';
   const accepted: GeneratedQuestion[] = [];
   for (let start = 0; start < items.length; start += 8) {
     const group = items.slice(start, start + 8);
     const material = JSON.stringify(group.map((question, index) => ({ index, ...question })));
-    const context = source;
-    const report = await callNvidiaJson(`Check every question against the chapter source. Check Korean and Myanmar spelling, single correct choice, distractor quality, and explanation. Return {"reviews":[{"index":0,"approved":true,"issues":[]}]} with one review for every index. If unsure, reject.\nSOURCE:\n${context}\nQUESTIONS:\n${material}`, config);
-    if (!Array.isArray(report?.reviews) || report.reviews.length !== group.length) throw new Error('NVIDIA review is incomplete; questions will not be published.');
-    const finalText = await callGeminiJson(`You are the FINAL independent EPS-TOPIK QA reviewer. Verify the original source, Korean and Myanmar spelling, all four options, the answer and explanations. Check the NVIDIA report; any unresolved issue must remain rejected. Return ONLY {"reviews":[{"index":0,"approved":true,"issues":[]}]} covering each index. Do not rewrite or silently fix questions.\nSOURCE:\n${context}\nQUESTIONS:\n${material}\nNVIDIA REPORT:\n${JSON.stringify(report)}`, config.geminiKey);
-    const final = parseJson(finalText);
-    if (!Array.isArray(final?.reviews) || final.reviews.length !== group.length) throw new Error('Gemini final review is incomplete; questions will not be published.');
+    const firstReport = await callSingleProviderJson(
+      primary,
+      `Check every question against the chapter source. Check Korean and Myanmar spelling, single correct choice, distractor quality, and explanation. Return {"reviews":[{"index":0,"approved":true,"issues":[]}]} with one review for every index. If unsure, reject.\nSOURCE:\n${source}\nQUESTIONS:\n${material}`,
+      qaSystem,
+    );
+    if (!Array.isArray(firstReport?.reviews) || firstReport.reviews.length !== group.length) {
+      throw new Error(`${PROVIDER_META[primary.provider].label} review is incomplete; questions will not be published.`);
+    }
+    let finalReport = firstReport;
+    if (secondary) {
+      finalReport = await callSingleProviderJson(
+        secondary,
+        `You are the FINAL independent EPS-TOPIK QA reviewer. Verify the original source, Korean and Myanmar spelling, all four options, the answer and explanations. Check the first QA report; any unresolved issue must remain rejected. Return ONLY {"reviews":[{"index":0,"approved":true,"issues":[]}]} covering each index. Do not rewrite or silently fix questions.\nSOURCE:\n${source}\nQUESTIONS:\n${material}\nFIRST REPORT:\n${JSON.stringify(firstReport)}`,
+        qaSystem,
+      );
+      if (!Array.isArray(finalReport?.reviews) || finalReport.reviews.length !== group.length) {
+        throw new Error(`${PROVIDER_META[secondary.provider].label} final review is incomplete; questions will not be published.`);
+      }
+    }
     for (let index = 0; index < group.length; index += 1) {
-      const first = report.reviews.find((review: any) => review?.index === index);
-      const last = final.reviews.find((review: any) => review?.index === index);
-      if (first?.approved === true && last?.approved === true && Array.isArray(first.issues) && !first.issues.length && Array.isArray(last.issues) && !last.issues.length) accepted.push(group[index]);
+      const first = firstReport.reviews.find((review: any) => review?.index === index);
+      const last = finalReport.reviews.find((review: any) => review?.index === index);
+      if (first?.approved === true && last?.approved === true && Array.isArray(first.issues) && !first.issues.length && Array.isArray(last.issues) && !last.issues.length) {
+        accepted.push(group[index]);
+      }
     }
   }
   return accepted;
 }
 
 async function generateChapterQuestions(schedule: ScheduleRecord, plan: ChapterPlan, config: AutomationConfiguration) {
-  const context = await chapterContext(plan.chapter);
-  const rawText = await callGeminiJson(generationPrompt(schedule, plan, context.source), config.geminiKey);
-  const parsed = parseJson(rawText);
+  const generator = selectProviderForRole(config, 'generate');
+  if (!generator) throw new Error('Configure an AI provider API key in Settings before generating questions.');
+  const context = await chapterContext(plan.chapter, {
+    includeTextbook: schedule.include_textbook !== false,
+    includeKnowledge: schedule.include_knowledge !== false,
+  });
+  const parsed = await callSingleProviderJson(
+    generator,
+    generationPrompt(schedule, plan, context.source),
+    'You are the MT EPS TOPIK server-side question writer. Return valid JSON only.',
+  );
   const candidates = Array.isArray(parsed) ? parsed : parsed?.questions;
   if (!Array.isArray(candidates)) throw new Error(`Chapter ${plan.chapter} returned no question array.`);
   const normalized = candidates.map(normalizeGeneratedQuestion).filter((item: GeneratedQuestion | null): item is GeneratedQuestion => Boolean(item));
@@ -809,15 +1096,22 @@ function captionFor(type: QuestionType, chapter: number, index: number, style: s
 }
 
 async function telegramApi(method: string, token: string, payload: Record<string, unknown> | FormData) {
-  const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: 'POST',
-    signal: AbortSignal.timeout(20_000),
-    headers: payload instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
-    body: payload instanceof FormData ? payload : JSON.stringify(payload),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data?.ok) throw new Error(cleanText(data?.description || `Telegram ${method} failed (${response.status})`, 500));
-  return data.result;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(20_000),
+      headers: payload instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
+      body: payload instanceof FormData ? payload : JSON.stringify(payload),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 429 && attempt === 0 && Number(data?.parameters?.retry_after) > 0 && !(payload instanceof FormData)) {
+      const waitMs = Math.min(15, Math.max(1, Number(data.parameters.retry_after))) * 1000;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      continue;
+    }
+    if (!response.ok || !data?.ok) throw new Error(cleanText(data?.description || `Telegram ${method} failed (${response.status})`, 500));
+    return data.result;
+  }
 }
 
 export async function sendTelegramTestMessage(ownerId: string, input?: unknown) {
@@ -951,8 +1245,10 @@ export async function prepareQuestionDelivery(schedule: ScheduleRecord, runId: s
       if (schedule.studio_settings?.version !== 1) {
         if (item.type === 'listening') throw new Error('Listening requires audio; select the Telegram quiz design for this question.');
         const png = await renderQuestionCardPng(chapter, item, index);
-        const visual = parseJson(await callGeminiJson(`Check this EPS-TOPIK card for legibility, clipping and exact question/options. Return {"approved":true,"issues":[]}. QUESTION: ${JSON.stringify(item)}`, config.geminiKey, png));
-        if (visual?.approved !== true || !Array.isArray(visual.issues) || visual.issues.length) throw new Error('Gemini rejected the rendered card layout. It was not sent.');
+        if (config.geminiKey?.length >= 20) {
+          const visual = parseJson(await callGeminiJson(`Check this EPS-TOPIK card for legibility, clipping and exact question/options. Return {"approved":true,"issues":[]}. QUESTION: ${JSON.stringify(item)}`, config.geminiKey, png, config.geminiModel));
+          if (visual?.approved !== true || !Array.isArray(visual.issues) || visual.issues.length) throw new Error('Gemini rejected the rendered card layout. It was not sent.');
+        }
         mediaPaths.push(await storePreparedMedia(schedule.owner_id, runId, png, 'image/png'));
       } else {
         const pages = renderStudioPages(chapter, item, index, settings);
@@ -960,8 +1256,10 @@ export async function prepareQuestionDelivery(schedule: ScheduleRecord, runId: s
         for (let pageIndex = 0; pageIndex < images.length; pageIndex++) {
           const page = pages[pageIndex];
           const expected = page.questionPage ? { question: item.question_text, options: item.options, passageLines: page.passageLines } : { passageLines: page.passageLines };
-          const visual = parseJson(await callGeminiJson(`Verify page ${pageIndex + 1}/${images.length} of an EPS-TOPIK album. This is a ${page.questionPage ? 'question page: question and all four choices must be legible' : 'passage-only page: choices deliberately belong to the final page'}. Check exact text, Korean/Myanmar shaping, clipping and overlap. No answers or listening transcript may be visible. Return only {"approved":true,"issues":[]}. EXPECTED: ${JSON.stringify(expected)}`, config.geminiKey, images[pageIndex]));
-          if (visual?.approved !== true || !Array.isArray(visual.issues) || visual.issues.length) throw new Error(`Gemini rejected page ${pageIndex + 1}. It was not queued.`);
+          if (config.geminiKey?.length >= 20) {
+            const visual = parseJson(await callGeminiJson(`Verify page ${pageIndex + 1}/${images.length} of an EPS-TOPIK album. This is a ${page.questionPage ? 'question page: question and all four choices must be legible' : 'passage-only page: choices deliberately belong to the final page'}. Check exact text, Korean/Myanmar shaping, clipping and overlap. No answers or listening transcript may be visible. Return only {"approved":true,"issues":[]}. EXPECTED: ${JSON.stringify(expected)}`, config.geminiKey, images[pageIndex], config.geminiModel));
+            if (visual?.approved !== true || !Array.isArray(visual.issues) || visual.issues.length) throw new Error(`Gemini rejected page ${pageIndex + 1}. It was not queued.`);
+          }
           mediaPaths.push(await storePreparedMedia(schedule.owner_id, runId, images[pageIndex], 'image/png'));
         }
       }
@@ -973,6 +1271,7 @@ export async function prepareQuestionDelivery(schedule: ScheduleRecord, runId: s
     }
     if (item.type === 'listening') {
       if (!item.transcript_kr) throw new Error('Listening questions require a Korean audio transcript.');
+      if (!config.geminiKey || config.geminiKey.length < 20) throw new Error('Listening audio generation requires a Gemini API key in Settings.');
       audioPath = await storePreparedMedia(schedule.owner_id, runId, await generateListeningWav(item.transcript_kr, config.geminiKey), 'audio/wav');
     }
     return { outputMode, mediaPath: mediaPaths[0] || audioPath, mediaPaths, audioPath };
@@ -1237,7 +1536,16 @@ export async function enqueueSchedule(schedule: ScheduleRecord, trigger: 'schedu
     schedule.rotation_cursor = cursor;
     schedule.rotation_question_offset = offset;
   }
-  const updated = await updateRun(run.id, { status: 'running', started_at: startedAt, generation_job_id: jobId || null, ...(trigger === 'preview' ? { result: { nextCursor: advanceRotation(schedule, selectedPlans).cursor, nextOffset: advanceRotation(schedule, selectedPlans).offset } } : {}) });
+  const updated = await updateRun(run.id, {
+    status: 'running',
+    started_at: startedAt,
+    generation_job_id: jobId || null,
+    ...(trigger === 'preview'
+      ? { result: { nextCursor: advanceRotation(schedule, selectedPlans).cursor, nextOffset: advanceRotation(schedule, selectedPlans).offset } }
+      : Number(schedule.post_interval_minutes || 0) === 0
+        ? { result: { publishIntervalMinutes: 0, immediate: true } }
+        : {}),
+  });
   await adminRest(`telegram_schedules?id=eq.${schedule.id}`, {
     method: 'PATCH', body: JSON.stringify({ last_run_at: startedAt, last_run_status: 'running' }),
   });
@@ -1328,7 +1636,7 @@ export async function processGenerationQueue(maxTasks = 3, onlyRunId?: string) {
       const schedule = liveSchedule && run ? { ...(run.schedule_snapshot || liveSchedule), paused: liveSchedule.paused } as ScheduleRecord : null;
       if (!schedule || !run) throw new Error('Queued schedule or run no longer exists.');
       const config = await automationConfiguration(schedule.owner_id);
-      if (!config.ready) throw new Error('Add Gemini and NVIDIA keys in API Keys to generate questions. Your Telegram connection stays saved.');
+      if (!config.ready) throw new Error('Configure at least one AI provider API key in Settings before generating questions. Your Telegram connection stays saved.');
       const plan = task.plan as ChapterPlan;
       const questions = await generateChapterQuestions(schedule, plan, config);
       generated = questions.length;
@@ -1443,7 +1751,7 @@ export async function publishDuePosts(maxItems = 20, onlyRunId?: string) {
         adminRest(`publish_targets?question_id=eq.${queued.question_id}&target=eq.telegram`, { method: 'PATCH', body: JSON.stringify({ status: 'published', external_id: messageId, published_at: publishedAt }) }),
         adminRest(`questions?id=eq.${queued.question_id}`, { method: 'PATCH', body: JSON.stringify({ status: 'published', published_at: publishedAt }) }),
       ]);
-      await deletePreparedMedia(currentItem.media_path || null, currentItem.media_paths || [], currentItem.audio_path || null, currentItem.studio_settings || schedule.studio_settings);
+      await deleteDeliveryMedia({ mediaPath: currentItem.media_path || null, mediaPaths: currentItem.media_paths || [], audioPath: currentItem.audio_path || null });
     } catch (error: any) {
       await adminRest(`telegram_run_items?id=eq.${queued.id}&status=eq.sending`, {
         method: 'PATCH', body: JSON.stringify({ status: 'failed', error: cleanText(error?.message || error, 1000) }),
@@ -1452,6 +1760,22 @@ export async function publishDuePosts(maxItems = 20, onlyRunId?: string) {
   }
   for (const runId of touched) await refreshRunProgress(runId);
   return { processed: items.length, runIds: [...touched] };
+}
+
+export async function runImmediateAutoSendLoop(runId: string, maxWallMs = 85_000) {
+  const started = Date.now();
+  while (Date.now() - started < maxWallMs) {
+    const gen = await processGenerationQueue(1, runId);
+    const pub = await publishDuePosts(20, runId);
+    const [pendingTasks, pendingItems] = await Promise.all([
+      adminRest(`telegram_generation_tasks?select=id&run_id=eq.${runId}&status=in.(queued,running)&limit=1`),
+      adminRest(`telegram_run_items?select=id&run_id=eq.${runId}&status=in.(queued,sending)&limit=1`),
+    ]);
+    const hasTasks = Array.isArray(pendingTasks) && pendingTasks.length > 0;
+    const hasItems = Array.isArray(pendingItems) && pendingItems.length > 0;
+    if (!hasTasks && !hasItems) break;
+    if (gen.processed === 0 && pub.processed === 0) break;
+  }
 }
 
 export async function executeSchedule(schedule: ScheduleRecord, trigger: 'schedule' | 'manual' | 'preview', runKey: string) {

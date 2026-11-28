@@ -2,7 +2,7 @@ import {
   CONTENT_BANK_FUNCTION_URL,
   CONTENT_BANK_PUBLISHABLE_KEY,
 } from './supabaseAdminAuthService';
-import { getProviderSettings } from './appSettingsService';
+import { buildProviderKeysPayload, getProviderSettings } from './appSettingsService';
 import { isTelegramBotToken, normalizeTelegramDestination } from '../supabase/functions/_shared/telegram-connection';
 import { defaultStudioSettings, type StudioQuestion, type StudioSettings } from '../supabase/functions/_shared/studio-layout';
 
@@ -27,6 +27,8 @@ export interface TelegramSchedule {
   name: string;
   enabled: boolean;
   paused?: boolean;
+  includeTextbook?: boolean;
+  includeKnowledge?: boolean;
   studioSettings?: StudioSettings;
   timezone: 'Asia/Seoul' | 'Asia/Yangon' | 'UTC';
   localTime: string;
@@ -83,17 +85,27 @@ export interface TelegramScheduleRun {
   completedAt?: string | null;
 }
 
+export interface TelegramChapterSourceSummary {
+  chapter: number;
+  titleKo: string;
+  titleMm: string;
+  textbookPageCount: number;
+  knowledgeCount: number;
+}
+
 export interface TelegramAutomationDashboard {
   controls?: { paused: boolean; dailyLimit: number; timezone: string; lastPublishAt?: string | null };
   configured: {
     telegram: boolean;
     gemini: boolean;
     nvidia: boolean;
+    providerReady?: boolean;
     ready: boolean;
   };
   destination: string | null;
   connection: TelegramConnection | null;
   schedules: TelegramSchedule[];
+  chapterSources?: TelegramChapterSourceSummary[];
   recentRuns: TelegramScheduleRun[];
   queuedPosts: Array<{
     id: number;
@@ -162,6 +174,8 @@ export function createDefaultTelegramSchedule(): TelegramSchedule {
     name: 'Daily EPS-TOPIK Practice',
     enabled: false,
     paused: false,
+    includeTextbook: true,
+    includeKnowledge: true,
     studioSettings: defaultStudioSettings(),
     timezone: 'Asia/Seoul',
     localTime: '20:00',
@@ -184,9 +198,8 @@ async function callAutomation<T>(method: 'GET' | 'POST', body?: Record<string, u
   const token = getSavedTelegramBotToken();
   const connecting = body?.action === 'save_connection';
   if (!token && !connecting) throw new Error('Connect your Telegram bot and channel first.');
-  if (body && ['save_schedule','preview_schedule','run_now','edit_post'].includes(String(body.action))) {
-    const {geminiApiKey,glmApiKey,nvidiaModel}=getProviderSettings();
-    body={...body,providerKeys:{geminiApiKey,nvidiaApiKey:glmApiKey,nvidiaModel}};
+  if (body && ['save_schedule','preview_schedule','run_now','auto_send_now','edit_post'].includes(String(body.action))) {
+    body = { ...body, providerKeys: buildProviderKeysPayload(getProviderSettings()) };
   }
 
   const response = await fetch(AUTOMATION_FUNCTION_URL, {
@@ -275,5 +288,13 @@ export async function editStudioPost(id: number, revision: number, content: Stud
 }
 export async function holdStudioPost(id: number): Promise<void> {
   await callAutomation('POST', { action: 'hold_post', id });
+}
+export async function getTelegramChapterSources(): Promise<TelegramChapterSourceSummary[]> {
+  if (!getSavedTelegramBotToken()) return [];
+  const data = await callAutomation<{ chapters?: TelegramChapterSourceSummary[] }>('POST', { action: 'chapter_sources' });
+  return Array.isArray(data?.chapters) ? data.chapters : [];
+}
+export async function startGeneratorAutoSend(payload: { id?: string; schedule?: TelegramSchedule }): Promise<{ run: TelegramScheduleRun; schedule?: TelegramSchedule }> {
+  return callAutomation<{ run: TelegramScheduleRun; schedule?: TelegramSchedule }>('POST', { action: 'auto_send_now', ...payload });
 }
 

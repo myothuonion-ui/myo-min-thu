@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowPathIcon,
+  BookOpenIcon,
   CalendarDaysIcon,
   CheckCircleIcon,
   ClockIcon,
@@ -14,7 +15,7 @@ import {
 } from '@heroicons/react/24/solid';
 import { StudioDesignEditor } from './StudioDesignEditor';
 import { normalizeStudioSettings } from '../supabase/functions/_shared/studio-layout';
-import { getProviderSettings, onAppSettingsChanged } from '../services/appSettingsService';
+import { getProviderSettings, hasConfiguredTextProvider, onAppSettingsChanged } from '../services/appSettingsService';
 import {
   TELEGRAM_QUESTION_TYPES,
   cloneChapterPlan,
@@ -28,6 +29,7 @@ import {
   saveTelegramSchedule,
   setTelegramPostDesign,
   sendTelegramConnectionTest,
+  startGeneratorAutoSend,
   type TelegramAutomationDashboard,
   type TelegramChapterPlan,
   type TelegramQuestionType,
@@ -95,10 +97,11 @@ function EditableNumberInput({ value, onChange, ...props }: React.InputHTMLAttri
     }} />;
 }
 
-export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connection'; onPreview?: () => void }> = ({ section = 'all', onPreview }) => {
+export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connection'; onPreview?: () => void; onAutoSend?: () => void }> = ({ section = 'all', onPreview, onAutoSend }) => {
   const [dashboard, setDashboard] = useState<TelegramAutomationDashboard | null>(null);
   const [draft, setDraft] = useState<TelegramSchedule>(createDefaultTelegramSchedule());
   const [bulkPlan, setBulkPlan] = useState<TelegramChapterPlan>(createDefaultChapterPlan(1));
+  const [chapterCountPick, setChapterCountPick] = useState('3');
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [rangeFrom, setRangeFrom] = useState('1');
@@ -109,8 +112,7 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
   const [testText, setTestText] = useState('MT EPS TOPIK — Telegram connection test.');
   const [testReceipt, setTestReceipt] = useState<TelegramTestReceipt | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
-  const [geminiAvailable, setGeminiAvailable] = useState(Boolean(getProviderSettings().geminiApiKey));
-  const [nvidiaAvailable, setNvidiaAvailable] = useState(Boolean(getProviderSettings().glmApiKey));
+  const [localProviderReady, setLocalProviderReady] = useState(() => hasConfiguredTextProvider(getProviderSettings()));
 
   const refresh = useCallback(async (selectId?: string) => {
     setBusy('refresh');
@@ -119,7 +121,7 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
       const next = await getTelegramAutomationDashboard();
       setDashboard(next);
       const selected = next.schedules.find((item) => item.id === selectId);
-      if (selected) setDraft(selected);
+      if (selected) setDraft({ includeTextbook: true, includeKnowledge: true, ...selected });
     } catch (error: any) {
       setMessage(error?.message || 'Unable to load Telegram automation.');
     } finally {
@@ -128,6 +130,10 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  const chapterSources = useMemo(
+    () => new Map((dashboard?.chapterSources || []).map((entry) => [entry.chapter, entry])),
+    [dashboard?.chapterSources],
+  );
   useEffect(() => {
     const timer = window.setInterval(() => {
       void getTelegramAutomationDashboard().then(setDashboard).catch(() => undefined);
@@ -135,8 +141,7 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
     return () => window.clearInterval(timer);
   }, []);
   useEffect(() => onAppSettingsChanged(() => {
-    setGeminiAvailable(Boolean(getProviderSettings().geminiApiKey));
-    setNvidiaAvailable(Boolean(getProviderSettings().glmApiKey));
+    setLocalProviderReady(hasConfiguredTextProvider(getProviderSettings()));
   }), []);
 
   const totalQuestions = useMemo(() => scheduleQuestionCount(draft), [draft]);
@@ -199,6 +204,25 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
       return { ...current, chapterPlans };
     });
     setMessage(all ? 'Selected all 60 chapters.' : `Added Chapters ${start}–${end}. Existing chapter settings were kept.`);
+  };
+
+  const selectChapterCount = () => {
+    const count = Math.max(1, Math.min(60, Number.parseInt(chapterCountPick, 10) || 1));
+    setChapterCountPick(String(count));
+    setDraft((current) => {
+      const existing = new Map<number, TelegramChapterPlan>(current.chapterPlans.map((plan) => [plan.chapter, plan]));
+      const chapterPlans: TelegramChapterPlan[] = [];
+      for (let chapter = 1; chapter <= count; chapter += 1) {
+        chapterPlans.push(existing.get(chapter) || cloneChapterPlan(bulkPlan, chapter));
+      }
+      return {
+        ...current,
+        chapterPlans,
+        chapterStrategy: 'all',
+        chaptersPerRun: count,
+      };
+    });
+    setMessage(`Selected ${count} chapter(s) (1–${count}) with all selected used per run.`);
   };
 
   const applyTemplateToAll = () => {
@@ -293,7 +317,7 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
     setMessage(null);
     try {
       const saved = await saveTelegramSchedule(draft);
-      setDraft(saved);
+      setDraft({ includeTextbook: true, includeKnowledge: true, ...saved });
       await refresh(saved.id);
       setMessage('Schedule saved. Supabase will run it even while the app is closed.');
     } catch (error: any) {
@@ -314,6 +338,26 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
       onPreview?.();
     } catch (error: any) {
       setMessage(error?.message || 'Manual run failed.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const autoSendNow = async () => {
+    if (includeTextbook === false && includeKnowledge === false) {
+      setMessage('Select Official textbook, Verified knowledge, or both.');
+      return;
+    }
+    setBusy('autosend');
+    setMessage('Starting Generator Auto-Send in the cloud (back-to-back, no gap)…');
+    try {
+      const result = await startGeneratorAutoSend({ schedule: draft });
+      if (result.schedule) setDraft({ includeTextbook: true, includeKnowledge: true, ...result.schedule });
+      await refresh(result.schedule?.id || draft.id);
+      setMessage(`Auto-Send started (${result.run.requestedCount} questions, back-to-back). You can close the app — Supabase will keep generating and posting to your Telegram channel.`);
+      onAutoSend?.();
+    } catch (error: any) {
+      setMessage(error?.message || 'Auto-Send failed.');
     } finally {
       setBusy(null);
     }
@@ -357,6 +401,9 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
 
   const connection = dashboard?.connection;
   const hasConnectionEdits = Boolean(botToken.trim() || chatId.trim());
+  const includeTextbook = draft.includeTextbook !== false;
+  const includeKnowledge = draft.includeKnowledge !== false;
+  const anyAiReady = localProviderReady || Boolean(dashboard?.configured.providerReady || dashboard?.configured.ready || dashboard?.configured.gemini || dashboard?.configured.nvidia);
 
   return (
     <div className="space-y-5">
@@ -386,12 +433,12 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
           </label>
           <label className="block"><span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-500">Channel link or ID</span><input value={chatId} maxLength={512} onChange={(event) => setChatId(event.target.value)} placeholder={connection ? 'Leave blank to keep the current channel' : 'https://t.me/channelname or -100…'} className={inputClass} autoComplete="off" /></label>
           <button type="button" onClick={connect} disabled={busy === 'connect'} className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 text-xs font-extrabold text-white disabled:bg-slate-300"><CheckCircleIcon className="h-4 w-4" /> {busy === 'connect' ? 'Connecting…' : connection ? 'Update connection' : 'Connect Telegram'}</button>
-          <div className="text-[10px] font-semibold leading-relaxed text-slate-500">Only the bot token and channel are needed to connect. Gemini/NVIDIA keys are used later when generating questions.</div>
+          <div className="text-[10px] font-semibold leading-relaxed text-slate-500">Only the bot token and channel are needed to connect. Your configured AI provider key is used later when generating questions.</div>
         </div>
 
         {dashboard?.configured.telegram && (
           <div className="mt-3 space-y-3 rounded-2xl border border-slate-200 bg-white p-3">
-            <div><h3 className="text-sm font-extrabold text-slate-900">Test channel delivery</h3><p className="mt-1 text-xs leading-6 text-slate-600">Send one message now to confirm this bot can post in your channel. No Gemini or NVIDIA key is needed.</p></div>
+            <div><h3 className="text-sm font-extrabold text-slate-900">Test channel delivery</h3><p className="mt-1 text-xs leading-6 text-slate-600">Send one message now to confirm this bot can post in your channel. No AI key is needed.</p></div>
             <label className="block"><span className="mb-1 block text-xs font-bold text-slate-600">Test message</span><textarea aria-label="Test message" value={testText} onChange={(event) => setTestText(event.target.value)} maxLength={1000} rows={2} className={inputClass} /></label>
             {hasConnectionEdits && <p className="text-xs leading-6 text-amber-800">Save your bot or channel changes before sending a test.</p>}
             <div className="grid grid-cols-2 gap-2">
@@ -405,7 +452,7 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
       </div>
 
       <div hidden={section === 'connection'} className="space-y-5">
-      {!(geminiAvailable || dashboard?.connection?.geminiReady) || !(nvidiaAvailable || dashboard?.connection?.nvidiaReady) ? <div className="rounded-xl bg-amber-50 p-3 text-xs leading-6 text-amber-900">Add Gemini and NVIDIA keys when you are ready to generate questions.<button type="button" className="ml-2 inline-flex items-center gap-1 font-bold" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', {detail:'api'}))}><KeyIcon className="h-4 w-4" />API Keys</button></div> : null}
+      {!anyAiReady ? <div className="rounded-xl bg-amber-50 p-3 text-xs leading-6 text-amber-900">Configure at least one AI provider key when you are ready to generate questions.<button type="button" className="ml-2 inline-flex items-center gap-1 font-bold" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', {detail:'api'}))}><KeyIcon className="h-4 w-4" />API Keys</button></div> : null}
       {(dashboard?.schedules.length || 0) > 0 && (
         <div>
           <div className="mb-2 text-xs font-black uppercase tracking-wider text-slate-500">Saved schedules</div>
@@ -413,7 +460,7 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
             {dashboard!.schedules.map((schedule) => {
               const run = schedule.id ? recentRunBySchedule.get(schedule.id) : undefined;
               return (
-                <button key={schedule.id} type="button" onClick={() => setDraft(schedule)} className={`rounded-2xl border p-3 text-left ${draft.id === schedule.id ? 'border-sky-400 bg-sky-50' : 'border-slate-200 bg-white'}`}>
+                <button key={schedule.id} type="button" onClick={() => setDraft({ includeTextbook: true, includeKnowledge: true, ...schedule })} className={`rounded-2xl border p-3 text-left ${draft.id === schedule.id ? 'border-sky-400 bg-sky-50' : 'border-slate-200 bg-white'}`}>
                   <div className="flex items-center justify-between gap-2"><span className="truncate text-sm font-black text-slate-900">{schedule.name}</span><span className={`rounded-full px-2 py-1 text-[10px] font-black ${schedule.enabled ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{schedule.enabled ? 'ON' : 'OFF'}</span></div>
                   <div className="mt-1 text-[11px] font-semibold text-slate-500">{(schedule.postTimes?.length ? schedule.postTimes : [schedule.localTime]).join(', ')} · {schedule.timezone} · {schedule.chapterPlans.length} selected</div>
                   <div className="mt-1 text-[10px] font-bold text-slate-500">{strategyLabels[schedule.chapterStrategy]}{schedule.chapterStrategy === 'all' ? '' : ` · ${schedule.chaptersPerRun}/run`}</div>
@@ -426,34 +473,38 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
         </div>
       )}
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-4">
-        <div className="flex items-center gap-2 text-base font-black text-slate-950"><CalendarDaysIcon className="h-5 w-5 text-sky-600" /> Schedule</div>
-        <label className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Schedule name</span><input value={draft.name} maxLength={80} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} className={inputClass} /></label>
-        <label className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Timezone</span><select value={draft.timezone} onChange={(event) => setDraft((current) => ({ ...current, timezone: event.target.value as TelegramSchedule['timezone'] }))} className={inputClass}><option value="Asia/Seoul">Korea · Seoul</option><option value="Asia/Yangon">Myanmar · Yangon</option><option value="UTC">UTC</option></select></label>
-        <div className="mt-3">
-          <div className="mb-1 text-xs font-extrabold text-slate-600">Daily start times</div>
-          <div className="space-y-2">{postTimes.map((time, index) => <div key={index} className="flex gap-2"><input type="time" value={time} onChange={(event) => updatePostTime(index, event.target.value)} className={inputClass} /><button type="button" onClick={() => removePostTime(index)} disabled={postTimes.length === 1} aria-label={`Remove ${time}`} className="rounded-xl border border-rose-200 bg-white px-3 text-rose-600 disabled:opacity-30"><TrashIcon className="h-5 w-5" /></button></div>)}</div>
-          <button type="button" onClick={addPostTime} className="mt-2 flex items-center gap-1 text-xs font-extrabold text-sky-700"><PlusIcon className="h-4 w-4" /> Add another time</button>
+      <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+        <div className="flex items-center gap-2 text-base font-black text-slate-950"><BookOpenIcon className="h-5 w-5 text-[#c8664a]" /> Generator Input Source</div>
+        <p className="mt-1 text-xs font-semibold text-slate-600">Combine Library Generator Input sources with Telegram Auto-Send. Choose Official textbook, Verified knowledge, or both.</p>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          <button
+            type="button"
+            aria-pressed={includeTextbook}
+            onClick={() => setDraft((current) => ({ ...current, includeTextbook: current.includeTextbook === false }))}
+            className={`flex items-start gap-3 rounded-2xl border p-3 text-left ${includeTextbook ? 'border-[#d89a86] bg-white' : 'border-slate-200 bg-white/60 opacity-65'}`}
+          >
+            <CheckCircleIcon className={`mt-0.5 h-5 w-5 shrink-0 ${includeTextbook ? 'text-[#c8664a]' : 'text-slate-300'}`} />
+            <span><span className="block text-xs font-black text-slate-900">Official textbook</span><span className="mt-0.5 block text-[11px] font-semibold text-slate-500">Approved textbook chapter text</span></span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={includeKnowledge}
+            onClick={() => setDraft((current) => ({ ...current, includeKnowledge: current.includeKnowledge === false }))}
+            className={`flex items-start gap-3 rounded-2xl border p-3 text-left ${includeKnowledge ? 'border-[#d89a86] bg-white' : 'border-slate-200 bg-white/60 opacity-65'}`}
+          >
+            <CheckCircleIcon className={`mt-0.5 h-5 w-5 shrink-0 ${includeKnowledge ? 'text-[#c8664a]' : 'text-slate-300'}`} />
+            <span><span className="block text-xs font-black text-slate-900">Verified knowledge</span><span className="mt-0.5 block text-[11px] font-semibold text-slate-500">Reviewed supplemental knowledge</span></span>
+          </button>
         </div>
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Posts after each start</span><select value={draft.maxPostsPerRun == null ? 'unlimited' : 'custom'} onChange={(event) => setDraft((current) => ({ ...current, maxPostsPerRun: event.target.value === 'unlimited' ? null : (current.maxPostsPerRun || 10) }))} className={inputClass}><option value="unlimited">Unlimited · all planned</option><option value="custom">Custom limit</option></select></label>
-          <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Gap between posts</span><div className="flex items-center gap-2"><EditableNumberInput type="number" min={0} max={1440} inputMode="numeric" value={draft.postIntervalMinutes} onChange={(event) => setDraft((current) => ({ ...current, postIntervalMinutes: Math.max(0, Number(event.target.value) || 0) }))} className={inputClass} /><span className="text-xs font-bold text-slate-500">min</span></div></label>
-        </div>
-        {draft.maxPostsPerRun != null && <label className="mt-2 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Maximum posts after each start</span><EditableNumberInput type="number" min={1} max={10000} inputMode="numeric" value={draft.maxPostsPerRun} onChange={(event) => setDraft((current) => ({ ...current, maxPostsPerRun: positiveInteger(event.target.value, 10) }))} className={inputClass} /></label>}
-        <div className="mt-2 rounded-xl bg-sky-50 px-3 py-2 text-[11px] font-semibold text-sky-800">{postsThisRun} post(s) will be queued after each start, with a {draft.postIntervalMinutes}-minute gap.</div>
-        <div className="mt-3 grid grid-cols-7 gap-1">{dayChoices.map(([day, label]) => <button key={day} type="button" onClick={() => setDraft((current) => ({ ...current, daysOfWeek: current.daysOfWeek.includes(day) ? current.daysOfWeek.filter((item) => item !== day) : [...current.daysOfWeek, day] }))} className={`rounded-lg py-2 text-[10px] font-black ${draft.daysOfWeek.includes(day) ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-500'}`}>{label}</button>)}</div>
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Difficulty</span><select value={draft.difficulty} onChange={(event) => setDraft((current) => ({ ...current, difficulty: event.target.value as TelegramSchedule['difficulty'] }))} className={inputClass}><option value="mixed">Mixed</option><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select></label>
-          <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Caption style</span><select value={draft.captionStyle} onChange={(event) => setDraft((current) => ({ ...current, captionStyle: event.target.value as TelegramSchedule['captionStyle'] }))} className={inputClass}><option value="mixed">Mixed</option><option value="friendly">Friendly</option><option value="exam">Exam</option><option value="challenge">Challenge</option></select></label>
-        </div>
-        <label className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Telegram post design</span><select value={draft.outputMode || 'quiz'} onChange={(event) => setDraft((current) => ({ ...current, outputMode: event.target.value as TelegramSchedule['outputMode'] }))} className={inputClass}><option value="text">Text · question and choices</option><option value="template">Built-in Image</option><option value="auto">By question type · use choices below</option><option value="quiz">Telegram Quiz · tap an answer</option></select></label>
-        <div className="mt-1 text-[11px] font-semibold text-slate-500">One question makes one post. The card image keeps its four choices; no duplicate poll is added.</div>
-        <div className="mt-4"><StudioDesignEditor value={normalizeStudioSettings(draft.studioSettings)} onChange={(studioSettings) => setDraft((current) => ({ ...current, studioSettings }))} /></div>
-        <label className="mt-3 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-3"><span><span className="block text-sm font-black text-slate-800">Automation enabled</span><span className="block text-[11px] font-semibold text-slate-500">Runs on selected days while the app is closed.</span></span><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft((current) => ({ ...current, enabled: event.target.checked }))} className="h-5 w-5 accent-sky-600" /></label>
+        {!includeTextbook && !includeKnowledge && <p className="mt-2 text-xs font-bold text-rose-700">Select at least one source above.</p>}
       </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-4">
-        <div className="flex items-start justify-between gap-3"><div><div className="text-base font-black text-slate-950">1. Select chapters</div><div className="text-[11px] font-semibold text-slate-500">Choose one chapter, a range, or all Chapters 1–60.</div></div><div className="rounded-full bg-sky-100 px-3 py-1 text-xs font-black text-sky-700">{draft.chapterPlans.length} selected</div></div>
+        <div className="flex items-start justify-between gap-3"><div><div className="text-base font-black text-slate-950">1. Select chapters</div><div className="text-[11px] font-semibold text-slate-500">Choose one chapter, a chapter count, a range, or all Chapters 1–60.</div></div><div className="rounded-full bg-sky-100 px-3 py-1 text-xs font-black text-sky-700">{draft.chapterPlans.length} selected</div></div>
+        <div className="mt-3 grid grid-cols-[1fr_auto] gap-2 rounded-xl bg-slate-50 p-2.5">
+          <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">Number of chapters (1–60)</span><input type="text" inputMode="numeric" pattern="[0-9]*" value={chapterCountPick} onChange={(event) => setChapterCountPick(event.target.value.replace(/\D/g, '').slice(0, 2))} className={inputClass} /></label>
+          <button type="button" onClick={selectChapterCount} className="mt-5 rounded-xl bg-indigo-600 px-3 text-xs font-extrabold text-white">Pick chapters</button>
+        </div>
         <div className="mt-3 grid grid-cols-[1fr_1fr_auto] gap-2">
           <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">From chapter</span><input type="text" inputMode="numeric" pattern="[0-9]*" value={rangeFrom} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setRangeFrom(event.target.value.replace(/\D/g, '').slice(0, 2))} className={inputClass} /></label>
           <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">To chapter</span><input type="text" inputMode="numeric" pattern="[0-9]*" value={rangeTo} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setRangeTo(event.target.value.replace(/\D/g, '').slice(0, 2))} className={inputClass} /></label>
@@ -481,13 +532,24 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
           <button type="button" onClick={applyTemplateToAll} disabled={!draft.chapterPlans.length} className="mt-3 w-full rounded-xl bg-sky-600 px-3 py-2.5 text-xs font-extrabold text-white disabled:bg-slate-300">Apply template to all selected chapters</button>
         </div>
 
-        <div className="mt-4 flex items-center justify-between gap-2"><div><div className="text-sm font-black text-slate-900">4. Individual chapter overrides</div><div className="text-[10px] font-semibold text-slate-500">Optional — open a chapter only when it needs different counts.</div></div><div className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-black text-indigo-700">{totalQuestions} Q selected</div></div>
+        <div className="mt-4 flex items-center justify-between gap-2"><div><div className="text-sm font-black text-slate-900">4. Individual chapter overrides</div><div className="text-[10px] font-semibold text-slate-500">Optional — customize question types and counts per chapter.</div></div><div className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-black text-indigo-700">{totalQuestions} Q selected</div></div>
         <div className="mt-3 space-y-3">
           {draft.chapterPlans.map((plan, index) => {
             const used = new Set(draft.chapterPlans.filter((_, item) => item !== index).map((item) => item.chapter));
+            const sourceInfo = chapterSources.get(plan.chapter);
             return (
               <details key={`${plan.chapter}-${index}`} open={draft.chapterPlans.length <= 3} className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
-                <summary className="cursor-pointer list-none"><div className="flex items-center justify-between gap-2"><span className="font-black text-slate-900">Chapter {plan.chapter}</span><span className="text-xs font-bold text-slate-500">{plan.mode === 'smart' ? `Smart · ${plan.totalCount} Q` : `Fixed · ${planQuestionCount(plan)} Q`}</span></div></summary>
+                <summary className="cursor-pointer list-none">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-black text-slate-900">Chapter {plan.chapter}{sourceInfo?.titleKo ? ` · ${sourceInfo.titleKo}` : ''}</span>
+                    <span className="text-xs font-bold text-slate-500">{plan.mode === 'smart' ? `Smart · ${plan.totalCount} Q` : `Fixed · ${planQuestionCount(plan)} Q`}</span>
+                  </div>
+                  {sourceInfo && (
+                    <div className="mt-1 text-[10px] font-semibold text-slate-500">
+                      Textbook: {sourceInfo.textbookPageCount} pages · Knowledge: {sourceInfo.knowledgeCount} items
+                    </div>
+                  )}
+                </summary>
                 <div className="mt-3 grid grid-cols-[1fr_1fr_auto] gap-2">
                   <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">Chapter</span><select value={plan.chapter} onChange={(event) => updatePlan(index, (current) => ({ ...current, chapter: Number(event.target.value) }))} className={inputClass}>{Array.from({ length: 60 }, (_, item) => item + 1).filter((chapter) => chapter === plan.chapter || !used.has(chapter)).map((chapter) => <option key={chapter} value={chapter}>Chapter {chapter}</option>)}</select></label>
                   <label><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">Mode</span><select value={plan.mode} onChange={(event) => updatePlan(index, (current) => ({ ...current, mode: event.target.value as TelegramChapterPlan['mode'] }))} className={inputClass}><option value="fixed">Fixed counts</option><option value="smart">Smart full chapter</option></select></label>
@@ -505,8 +567,47 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
         <div className="mt-3 rounded-xl bg-indigo-50 px-3 py-2 text-[11px] font-semibold leading-relaxed text-indigo-800">There is no 60-question global cap. “60” refers only to the available textbook chapters.</div>
       </div>
 
+      <div className="rounded-2xl border border-slate-200 bg-white p-4">
+        <div className="flex items-center gap-2 text-base font-black text-slate-950"><CalendarDaysIcon className="h-5 w-5 text-sky-600" /> Delivery & Schedule</div>
+        <label className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Schedule name</span><input value={draft.name} maxLength={80} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} className={inputClass} /></label>
+        <label className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Timezone</span><select value={draft.timezone} onChange={(event) => setDraft((current) => ({ ...current, timezone: event.target.value as TelegramSchedule['timezone'] }))} className={inputClass}><option value="Asia/Seoul">Korea · Seoul</option><option value="Asia/Yangon">Myanmar · Yangon</option><option value="UTC">UTC</option></select></label>
+        <div className="mt-3">
+          <div className="mb-1 text-xs font-extrabold text-slate-600">Daily start times</div>
+          <div className="space-y-2">{postTimes.map((time, index) => <div key={index} className="flex gap-2"><input type="time" value={time} onChange={(event) => updatePostTime(index, event.target.value)} className={inputClass} /><button type="button" onClick={() => removePostTime(index)} disabled={postTimes.length === 1} aria-label={`Remove ${time}`} className="rounded-xl border border-rose-200 bg-white px-3 text-rose-600 disabled:opacity-30"><TrashIcon className="h-5 w-5" /></button></div>)}</div>
+          <button type="button" onClick={addPostTime} className="mt-2 flex items-center gap-1 text-xs font-extrabold text-sky-700"><PlusIcon className="h-4 w-4" /> Add another time</button>
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Posts after each start</span><select value={draft.maxPostsPerRun == null ? 'unlimited' : 'custom'} onChange={(event) => setDraft((current) => ({ ...current, maxPostsPerRun: event.target.value === 'unlimited' ? null : (current.maxPostsPerRun || 10) }))} className={inputClass}><option value="unlimited">Unlimited · all planned</option><option value="custom">Custom limit</option></select></label>
+          <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Gap between posts</span><div className="flex items-center gap-2"><EditableNumberInput type="number" min={0} max={1440} inputMode="numeric" value={draft.postIntervalMinutes} onChange={(event) => setDraft((current) => ({ ...current, postIntervalMinutes: Math.max(0, Number(event.target.value) || 0) }))} className={inputClass} /><span className="text-xs font-bold text-slate-500">min</span></div></label>
+        </div>
+        {draft.maxPostsPerRun != null && <label className="mt-2 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Maximum posts after each start</span><EditableNumberInput type="number" min={1} max={10000} inputMode="numeric" value={draft.maxPostsPerRun} onChange={(event) => setDraft((current) => ({ ...current, maxPostsPerRun: positiveInteger(event.target.value, 10) }))} className={inputClass} /></label>}
+        <div className="mt-2 rounded-xl bg-sky-50 px-3 py-2 text-[11px] font-semibold text-sky-800">{postsThisRun} post(s) will be queued after each start, with a {draft.postIntervalMinutes}-minute gap.</div>
+        <div className="mt-3 grid grid-cols-7 gap-1">{dayChoices.map(([day, label]) => <button key={day} type="button" onClick={() => setDraft((current) => ({ ...current, daysOfWeek: current.daysOfWeek.includes(day) ? current.daysOfWeek.filter((item) => item !== day) : [...current.daysOfWeek, day] }))} className={`rounded-lg py-2 text-[10px] font-black ${draft.daysOfWeek.includes(day) ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-500'}`}>{label}</button>)}</div>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Difficulty</span><select value={draft.difficulty} onChange={(event) => setDraft((current) => ({ ...current, difficulty: event.target.value as TelegramSchedule['difficulty'] }))} className={inputClass}><option value="mixed">Mixed</option><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select></label>
+          <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Caption style</span><select value={draft.captionStyle} onChange={(event) => setDraft((current) => ({ ...current, captionStyle: event.target.value as TelegramSchedule['captionStyle'] }))} className={inputClass}><option value="mixed">Mixed</option><option value="friendly">Friendly</option><option value="exam">Exam</option><option value="challenge">Challenge</option></select></label>
+        </div>
+        <label className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Telegram post design</span><select value={draft.outputMode || 'quiz'} onChange={(event) => setDraft((current) => ({ ...current, outputMode: event.target.value as TelegramSchedule['outputMode'] }))} className={inputClass}><option value="text">Text · question and choices</option><option value="template">Built-in Image</option><option value="auto">By question type · use choices below</option><option value="quiz">Telegram Quiz · tap an answer</option></select></label>
+        <div className="mt-1 text-[11px] font-semibold text-slate-500">One question makes one post. The card image keeps its four choices; no duplicate poll is added.</div>
+        <div className="mt-4"><StudioDesignEditor value={normalizeStudioSettings(draft.studioSettings)} onChange={(studioSettings) => setDraft((current) => ({ ...current, studioSettings }))} /></div>
+        <label className="mt-3 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-3"><span><span className="block text-sm font-black text-slate-800">Automation enabled</span><span className="block text-[11px] font-semibold text-slate-500">Runs on selected days while the app is closed.</span></span><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft((current) => ({ ...current, enabled: event.target.checked }))} className="h-5 w-5 accent-sky-600" /></label>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => void autoSendNow()}
+        disabled={!dashboard?.configured.telegram || busy === 'autosend' || totalQuestions < 1 || draft.chapterPlans.length < 1 || (!includeTextbook && !includeKnowledge)}
+        className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-4 text-sm font-black text-white shadow-sm disabled:bg-slate-300"
+      >
+        <PaperAirplaneIcon className="h-5 w-5" />
+        {busy === 'autosend' ? 'Starting Auto-Send…' : `Auto-Send Now (${postsThisRun} Q · Back-to-Back)`}
+      </button>
+      <div className="rounded-xl bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-900">
+        Sends each generated question directly to Telegram one after another with no gap. Runs on Supabase cloud — keeps working even after you close the app.
+      </div>
+
       <div className="grid grid-cols-2 gap-2">
-        <button type="button" onClick={save} disabled={busy === 'save' || totalQuestions < 1 || draft.chapterPlans.length < 1 || draft.daysOfWeek.length < 1} className="rounded-xl bg-slate-950 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300">{busy === 'save' ? 'Saving…' : 'Save schedule'}</button>
+        <button type="button" onClick={save} disabled={busy === 'save' || totalQuestions < 1 || draft.chapterPlans.length < 1 || draft.daysOfWeek.length < 1 || (!includeTextbook && !includeKnowledge)} className="rounded-xl bg-slate-950 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300">{busy === 'save' ? 'Saving…' : 'Save schedule'}</button>
         <button type="button" onClick={() => void runNow(draft.id)} disabled={!draft.id || !dashboard?.configured.telegram || busy === `run:${draft.id}`} className="flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300"><PlayIcon className="h-4 w-4" /> {busy === `run:${draft.id}` ? 'Starting…' : 'Generate preview'}</button>
       </div>
       {draft.id && <button type="button" onClick={() => void removeSchedule(draft.id)} disabled={busy === `delete:${draft.id}`} className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-white px-4 py-2.5 text-xs font-extrabold text-rose-700"><TrashIcon className="h-4 w-4" /> Delete schedule</button>}
@@ -516,4 +617,3 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all'|'plan'|'connect
     </div>
   );
 };
-

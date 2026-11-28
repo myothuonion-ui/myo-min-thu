@@ -3,7 +3,7 @@ import { ArrowPathIcon, BookOpenIcon, CheckCircleIcon, SparklesIcon } from '@her
 import { generateFlashcardContent, type LogEntry } from '../services/geminiService';
 import { generateListeningContent } from '../services/listeningService';
 import { getChapterGenerationContext, type ChapterContextResult, type DatabaseGenerationSkill } from '../services/chapterKnowledgeService';
-import { getProviderSettings } from '../services/appSettingsService';
+import { getProviderSettings, hasConfiguredTextProvider } from '../services/appSettingsService';
 import type { FlashcardContent } from '../types';
 
 const chapters = Array.from({ length: 60 }, (_, index) => index + 1);
@@ -77,7 +77,7 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
     setLogs([]);
     try {
       const settings = getProviderSettings();
-      if (!settings.geminiApiKey) throw new Error('Save your Gemini API key in Settings first.');
+      if (!hasConfiguredTextProvider(settings)) throw new Error('Save an AI provider API key in Settings first.');
       const fresh = await getChapterGenerationContext(chapter, skill);
       setContext(fresh);
       if (includeTextbook && fresh.textbookPages.length === 0) throw new Error(`Chapter ${chapter} has no official textbook source available.`);

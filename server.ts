@@ -2,6 +2,14 @@ import express from 'express';
 import cors from 'cors';
 import path from 'path';
 import { loadEnvFile } from 'node:process';
+import {
+  AI_PROVIDER_IDS,
+  PROVIDER_META,
+  sanitizeModelId,
+  sanitizeProviderBaseUrl,
+  sortLatestModels,
+  type AiProviderId,
+} from './supabase/functions/_shared/ai-providers';
 
 const NVIDIA_API_BASE_URL = 'https://integrate.api.nvidia.com/v1';
 const DEFAULT_NVIDIA_MODEL = 'google/gemma-4-31b-it';
@@ -15,6 +23,157 @@ if (process.env.NODE_ENV !== 'production') {
   } catch {
     // Optional local file. Provider keys can also be entered in the app UI.
   }
+}
+
+function resolveProviderBaseUrl(provider: AiProviderId, customBaseUrl?: unknown): string {
+  if (provider === 'custom') {
+    const clean = sanitizeProviderBaseUrl(customBaseUrl);
+    if (!clean) throw new Error('Enter a valid https:// base URL for the custom provider.');
+    return clean;
+  }
+  return PROVIDER_META[provider].baseUrl;
+}
+
+async function fetchLiveProviderModels(provider: AiProviderId, apiKey: string, customBaseUrl?: unknown) {
+  const baseUrl = resolveProviderBaseUrl(provider, customBaseUrl);
+  const cleanKey = apiKey.replace(/[^\x20-\x7E]/g, '').trim();
+
+  if (provider === 'gemini') {
+    if (!cleanKey) throw new Error('Enter your Gemini API key before checking latest Gemini models.');
+    const response = await fetch(`${baseUrl}/models?pageSize=200`, {
+      headers: { 'x-goog-api-key': cleanKey },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) throw new Error(`Gemini model list failed: ${response.status} ${await response.text()}`);
+    const payload: any = await response.json();
+    const rawModels = Array.isArray(payload?.models)
+      ? payload.models
+          .filter((item: any) => !Array.isArray(item?.supportedGenerationMethods) || item.supportedGenerationMethods.includes('generateContent'))
+          .map((item: any) => String(item?.name || '').replace(/^models\//, ''))
+      : [];
+    const models = sortLatestModels('gemini', rawModels);
+    return { provider, baseUrl, models, latestModel: models[0] || PROVIDER_META.gemini.defaultModel };
+  }
+
+  if (provider === 'anthropic') {
+    if (!cleanKey) throw new Error('Enter your Anthropic API key before checking latest Claude models.');
+    const response = await fetch(`${baseUrl}/models?limit=100`, {
+      headers: { 'x-api-key': cleanKey, 'anthropic-version': '2023-06-01' },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) throw new Error(`Anthropic model list failed: ${response.status} ${await response.text()}`);
+    const payload: any = await response.json();
+    const rawModels = Array.isArray(payload?.data) ? payload.data.map((item: any) => String(item?.id || '')) : [];
+    const models = sortLatestModels('anthropic', rawModels);
+    return { provider, baseUrl, models, latestModel: models[0] || PROVIDER_META.anthropic.defaultModel };
+  }
+
+  if (PROVIDER_META[provider].requiresKeyForModels && !cleanKey) {
+    throw new Error(`Enter your ${PROVIDER_META[provider].label} API key before checking latest models.`);
+  }
+  const response = await fetch(`${baseUrl}/models`, {
+    headers: cleanKey ? { Authorization: `Bearer ${cleanKey}` } : {},
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new Error(`${PROVIDER_META[provider].label} model list failed: ${response.status} ${await response.text()}`);
+  const payload: any = await response.json();
+  const list = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload?.models) ? payload.models : [];
+  const rawModels = list.map((item: any) => String(item?.id || item?.name || ''));
+  const models = sortLatestModels(provider, rawModels);
+  return { provider, baseUrl, models, latestModel: models[0] || PROVIDER_META[provider].defaultModel };
+}
+
+async function runProviderChat(params: {
+  provider: AiProviderId;
+  apiKey: string;
+  model: string;
+  baseUrl?: unknown;
+  prompt: string;
+  systemPrompt?: string;
+  jsonMode?: boolean;
+}) {
+  const { provider, prompt, systemPrompt, jsonMode } = params;
+  const cleanKey = params.apiKey.replace(/[^\x20-\x7E]/g, '').trim();
+  if (!cleanKey) throw new Error(`Missing ${PROVIDER_META[provider].label} API key.`);
+  const model = sanitizeModelId(params.model, PROVIDER_META[provider].defaultModel);
+  if (!model) throw new Error(`Select or enter a valid ${PROVIDER_META[provider].label} model ID.`);
+  const baseUrl = resolveProviderBaseUrl(provider, params.baseUrl);
+
+  if (provider === 'gemini') {
+    const response = await fetch(`${baseUrl}/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(45_000),
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cleanKey },
+      body: JSON.stringify({
+        ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: jsonMode ? 0.35 : 0.4,
+          ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
+        },
+      }),
+    });
+    const payload: any = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(payload?.error?.message || `Gemini API failed (${response.status})`);
+    }
+    const text = (payload?.candidates?.[0]?.content?.parts || []).map((part: any) => part?.text || '').join('').trim();
+    if (!text) throw new Error('Gemini returned an empty response.');
+    return { provider, model, text, choices: [{ message: { content: text } }] };
+  }
+
+  if (provider === 'anthropic') {
+    const response = await fetch(`${baseUrl}/messages`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(45_000),
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': cleanKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 4096,
+        ...(systemPrompt ? { system: systemPrompt } : {}),
+        messages: [{ role: 'user', content: prompt }],
+      }),
+    });
+    const payload: any = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(payload?.error?.message || `Anthropic API failed (${response.status})`);
+    }
+    const text = (Array.isArray(payload?.content) ? payload.content : [])
+      .filter((item: any) => item?.type === 'text')
+      .map((item: any) => String(item?.text || ''))
+      .join('')
+      .trim();
+    if (!text) throw new Error('Anthropic returned an empty response.');
+    return { provider, model, text, choices: [{ message: { content: text } }] };
+  }
+
+  const messages: Array<{ role: string; content: string }> = [];
+  if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
+  messages.push({ role: 'user', content: prompt });
+  const body: Record<string, unknown> = { model, messages };
+  if (jsonMode && ['openai', 'deepseek', 'groq'].includes(provider)) {
+    body.response_format = { type: 'json_object' };
+  }
+  const response = await fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    signal: AbortSignal.timeout(45_000),
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${cleanKey}`,
+    },
+    body: JSON.stringify(body),
+  });
+  const payload: any = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.error?.message || `${PROVIDER_META[provider].label} API failed (${response.status})`);
+  }
+  const text = String(payload?.choices?.[0]?.message?.content || '').trim();
+  if (!text) throw new Error(`${PROVIDER_META[provider].label} returned an empty response.`);
+  return { provider, model, text, choices: [{ message: { content: text } }] };
 }
 
 async function startServer() {
@@ -125,6 +284,43 @@ async function startServer() {
     } catch (error: any) {
       console.error('Nvidia GLM Error:', error);
       return res.status(500).json({ error: error?.message || 'Internal Server Error' });
+    }
+  });
+
+  app.post('/api/provider-models', async (req, res) => {
+    try {
+      const provider = String(req.body?.provider || '') as AiProviderId;
+      if (!AI_PROVIDER_IDS.includes(provider)) {
+        return res.status(400).json({ error: 'Unsupported AI provider.' });
+      }
+      const apiKey = String(req.body?.apiKey || '');
+      const result = await fetchLiveProviderModels(provider, apiKey, req.body?.baseUrl);
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(400).json({ error: error?.message || 'Unable to check latest provider models.' });
+    }
+  });
+
+  app.post('/api/provider-chat', async (req, res) => {
+    try {
+      const provider = String(req.body?.provider || '') as AiProviderId;
+      if (!AI_PROVIDER_IDS.includes(provider)) {
+        return res.status(400).json({ error: 'Unsupported AI provider.' });
+      }
+      const prompt = String(req.body?.prompt || '').trim();
+      if (!prompt) return res.status(400).json({ error: 'Missing prompt.' });
+      const result = await runProviderChat({
+        provider,
+        apiKey: String(req.body?.apiKey || ''),
+        model: String(req.body?.model || ''),
+        baseUrl: req.body?.baseUrl,
+        prompt,
+        systemPrompt: typeof req.body?.systemPrompt === 'string' ? req.body.systemPrompt : undefined,
+        jsonMode: req.body?.jsonMode === true,
+      });
+      return res.json(result);
+    } catch (error: any) {
+      return res.status(400).json({ error: error?.message || 'Provider chat request failed.' });
     }
   });
 

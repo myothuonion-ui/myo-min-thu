@@ -55,7 +55,8 @@ Deno.serve(async (req: Request) => {
 
     const delivery = await publishDuePosts(20);
     const generation = await processGenerationQueue(1);
-    return json({ ok: true, checked: schedules.length, due: due.length, results, generation, delivery });
+    const followUpDelivery = generation.processed > 0 ? await publishDuePosts(20) : { processed: 0, runIds: [] };
+    return json({ ok: true, checked: schedules.length, due: due.length, results, generation, delivery, followUpDelivery });
   } catch (error: any) {
     console.error('telegram-scheduler error', error);
     return json({ error: error?.message || 'Telegram scheduler failed.' }, 500);

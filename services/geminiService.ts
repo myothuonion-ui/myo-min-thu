@@ -1,8 +1,9 @@
 import { GoogleGenAI } from '@google/genai';
 import { FlashcardContent, FlashcardType } from '../types';
 import { assertValidGeneratedContent } from './generationValidationService';
-import { DEFAULT_NVIDIA_MODEL } from './appSettingsService';
+import { DEFAULT_NVIDIA_MODEL, getProviderSettings } from './appSettingsService';
 import { GEMINI_TEXT_MODELS } from '../supabase/functions/_shared/gemini-models';
+import { callTextProvider, resolveGenerationPlan, resolveProviderCredential } from './providerChatService';
 
 // Models ordered with the user-verified latest flash-lite and flash models first
 const TEXT_MODELS = GEMINI_TEXT_MODELS;
@@ -286,7 +287,10 @@ async function generateWithFallback(apiKey: string, contentParts: any[], config:
         throw new Error("API key is missing. Please provide a valid Gemini API key.");
     }
 
-    const models = isImageGen ? IMAGE_GEN_MODELS : TEXT_MODELS;
+    const preferredGemini = getProviderSettings().geminiModel;
+    const models = isImageGen
+      ? IMAGE_GEN_MODELS
+      : Array.from(new Set([preferredGemini, ...TEXT_MODELS].filter(Boolean)));
     let lastError = null;
 
     for (const model of models) {
@@ -399,6 +403,7 @@ export const generateFlashcardContent = async (
 
   try {
     // 1. Resolve & Sanitize API Keys
+    const settingsSnapshot = getProviderSettings();
     const cleanApiKey = sanitizeKey(apiKey) || sanitizeKey(import.meta.env.VITE_GEMINI_API_KEY);
     const cleanGlmKey = sanitizeKey(glmApiKey) || sanitizeKey(import.meta.env.VITE_GLM_API_KEY);
     const selectedNvidiaModel = /^[A-Za-z0-9._/-]{3,128}$/.test((nvidiaModel || '').trim())
@@ -407,8 +412,18 @@ export const generateFlashcardContent = async (
     const cleanCfAccId = sanitizeKey(cfAccountId);
     const cleanCfToken = sanitizeKey(cfApiToken);
 
-    if (!cleanApiKey) {
-        throw new Error("Gemini API key is required. Please enter your API key in the menu or environment variables.");
+    const effectiveSettings = {
+      ...settingsSnapshot,
+      geminiApiKey: cleanApiKey || settingsSnapshot.geminiApiKey,
+      glmApiKey: cleanGlmKey || settingsSnapshot.glmApiKey,
+      nvidiaModel: selectedNvidiaModel,
+    };
+    const plan = resolveGenerationPlan(effectiveSettings);
+    const primaryProvider = plan.generator || resolveProviderCredential('gemini', effectiveSettings) || resolveProviderCredential('nvidia', effectiveSettings);
+    const reviewerProvider = plan.reviewer || primaryProvider;
+
+    if (!cleanApiKey && !primaryProvider) {
+        throw new Error("Configure at least one AI provider API key in Settings first.");
     }
 
     const finalPrompt = prompt || (imageData ? "Please analyze this image." : "");
@@ -419,6 +434,7 @@ export const generateFlashcardContent = async (
     // Flow: Gemini Vision -> Cloudflare FLUX.2
     // ==========================================
     if (mode === 'image_enhance') {
+        if (!cleanApiKey) throw new Error("Gemini API key is required for Image Remaster vision analysis.");
         if (!cleanCfAccId || !cleanCfToken) throw new Error("Cloudflare Account ID & API Token are required for Image Remaster.");
         if (!imageData) throw new Error("Image Remaster requires an input image.");
         
@@ -438,11 +454,12 @@ export const generateFlashcardContent = async (
     }
 
     // ==========================================
-    // PHASE 1: GEMINI NORMALIZATION & OCR
+    // PHASE 1: NORMALIZATION & OCR
     // ==========================================
     let normalizedInput = finalPrompt;
     let extractedText = "";
     if (imageData) {
+        if (!cleanApiKey) throw new Error("Gemini API key is required to read attached images.");
         const ocrParts = [
             { text: `Extract all text from this image exactly as written. Clean up any noisy text. If it's a question, extract the question and all options clearly. Also briefly describe any important visual context. User prompt: ${finalPrompt}` },
             { inlineData: { mimeType: imageData.mimeType, data: imageData.base64 } }
@@ -452,7 +469,7 @@ export const generateFlashcardContent = async (
         addLog("Extracting Text (OCR)", "Gemini Vision", "done");
         extractedText = ocrRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
         normalizedInput = `User Prompt: ${finalPrompt}\nExtracted Image Content: ${extractedText}`;
-    } else {
+    } else if (cleanApiKey && (effectiveSettings.activeProvider === 'auto' || effectiveSettings.activeProvider === 'gemini')) {
         let historyConstraint = "";
         if (mode === 'motivation' && motivationHistory && motivationHistory.length > 0) {
             historyConstraint = `\n\nIMPORTANT: Do NOT generate any quotes similar to these past quotes: ${motivationHistory.join(' | ')}`;
@@ -464,50 +481,45 @@ export const generateFlashcardContent = async (
         const normRes = await generateWithFallback(cleanApiKey, normParts, {}, false);
         addLog("Normalizing Input", "Gemini", "done");
         normalizedInput = normRes.candidates?.[0]?.content?.parts?.[0]?.text || finalPrompt;
+    } else if (primaryProvider) {
+        let historyConstraint = "";
+        if (mode === 'motivation' && motivationHistory && motivationHistory.length > 0) {
+            historyConstraint = `\n\nIMPORTANT: Do NOT generate any quotes similar to these past quotes: ${motivationHistory.join(' | ')}`;
+        }
+        addLog("Normalizing Input", primaryProvider.label, "running");
+        normalizedInput = await callTextProvider(primaryProvider, `Clean up and normalize the following input. If it contains noisy text, fix it. Extract the core meaning or question. Output only the normalized text.\n\nInput: ${finalPrompt}${historyConstraint}`);
+        addLog("Normalizing Input", primaryProvider.label, "done");
     }
 
     // ==========================================
     // MODE 11: VISUAL WORD QUIZ
-    // Flow: Gemini (extract) -> selected NVIDIA NIM (quiz) -> Cloudflare FLUX.2 (image)
     // ==========================================
     if (mode === 'quiz_word') {
-        const targetWordParts = [
-            { text: `Identify the target Korean word from this input. Output ONLY the word itself (e.g. 사과).\n\nInput: ${normalizedInput}` }
-        ];
-        addLog("Extracting Target Word", "Gemini", "running");
-        const targetRes = await generateWithFallback(cleanApiKey, targetWordParts, {}, false);
-        addLog("Extracting Target Word", "Gemini", "done");
-        const targetWord = (targetRes.candidates?.[0]?.content?.parts?.[0]?.text || "").trim();
+        const activeText = primaryProvider || resolveProviderCredential('gemini', effectiveSettings);
+        if (!activeText) throw new Error("Configure an AI provider API key in Settings first.");
+        addLog("Extracting Target Word", activeText.label, "running");
+        const targetWord = (await callTextProvider(activeText, `Identify the target Korean word from this input. Output ONLY the word itself (e.g. 사과).\n\nInput: ${normalizedInput}`)).trim();
+        addLog("Extracting Target Word", activeText.label, "done");
 
-        // CF Image Prompt
-        const imgPromptParts = [
-            { text: `Write a short English prompt for an AI image generator to illustrate the word "${targetWord}". Make it simple, vector style, white background.` }
-        ];
-        addLog("Writing Image Prompt", "Gemini", "running");
-        const imgPromptRes = await generateWithFallback(cleanApiKey, imgPromptParts, {}, false);
-        addLog("Writing Image Prompt", "Gemini", "done");
-        const cfPrompt = (imgPromptRes.candidates?.[0]?.content?.parts?.[0]?.text || targetWord).trim();
+        addLog("Writing Image Prompt", activeText.label, "running");
+        const cfPrompt = (await callTextProvider(activeText, `Write a short English prompt for an AI image generator to illustrate the word "${targetWord}". Make it simple, vector style, white background.`)).trim() || targetWord;
+        addLog("Writing Image Prompt", activeText.label, "done");
 
-        // GLM Quiz content
+        const brainPrompt = `Generate a vocabulary quiz for the Korean word "${targetWord}".\n\nStrictly follow this JSON format:\n${sysPrompt}`;
+        addLog("Generating Quiz", activeText.label, "running");
         let quizJsonStr = "";
-        if (cleanGlmKey) {
-            const brainPrompt = `Generate a vocabulary quiz for the Korean word "${targetWord}".\n\nStrictly follow this JSON format:\n${sysPrompt}`;
-            try {
-                addLog("Generating Quiz", `NVIDIA ${selectedNvidiaModel}`, "running");
-                quizJsonStr = await callGlmBrain(cleanGlmKey, selectedNvidiaModel, brainPrompt);
-                addLog("Generating Quiz", `NVIDIA ${selectedNvidiaModel}`, "done");
-            } catch(e) {
-                console.warn("Nvidia API failed for quiz_word, fallback to Gemini:", e);
+        try {
+            quizJsonStr = await callTextProvider(activeText, brainPrompt, { jsonMode: true });
+            addLog("Generating Quiz", activeText.label, "done");
+        } catch (e) {
+            if (cleanApiKey && activeText.provider !== 'gemini') {
                 addLog("Generating Quiz", "Gemini (Fallback)", "running");
                 const fbRes = await generateWithFallback(cleanApiKey, [{text: brainPrompt}], { responseMimeType: "application/json" }, false);
                 addLog("Generating Quiz", "Gemini (Fallback)", "done");
                 quizJsonStr = fbRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
+            } else {
+                throw e;
             }
-        } else {
-            addLog("Generating Quiz", "Gemini", "running");
-            const fbRes = await generateWithFallback(cleanApiKey, [{text: `Generate a vocabulary quiz for the Korean word "${targetWord}".\n\nStrictly follow this JSON format:\n${sysPrompt}`}], { responseMimeType: "application/json" }, false);
-            addLog("Generating Quiz", "Gemini", "done");
-            quizJsonStr = fbRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
         }
 
         const quizData = JSON.parse(cleanJson(quizJsonStr));
@@ -529,7 +541,7 @@ export const generateFlashcardContent = async (
     }
 
     // ==========================================
-    // PHASE 2 & 3: GLM REASONING & GEMINI FINAL REVIEW
+    // PHASE 2 & 3: GENERATOR & QA REVIEW
     // (For all other modes: vocab, grammar, reading, line, etc.)
     // ==========================================
     let reasoningJson = "";
@@ -539,7 +551,22 @@ export const generateFlashcardContent = async (
     let skipGlm = false;
     if (mode === 'simple_line' && !cleanGlmKey) skipGlm = true;
 
-    if (cleanGlmKey && !skipGlm) {
+    if (effectiveSettings.activeProvider !== 'auto' && primaryProvider) {
+        addLog("Brainstorming Content", primaryProvider.label, "running");
+        try {
+            reasoningJson = await callTextProvider(primaryProvider, brainPrompt, { jsonMode: true });
+            addLog("Brainstorming Content", primaryProvider.label, "done");
+        } catch (e) {
+            if (cleanApiKey && primaryProvider.provider !== 'gemini') {
+                addLog("Brainstorming Content", "Gemini (Fallback)", "running");
+                const brainRes = await generateWithFallback(cleanApiKey, [{ text: brainPrompt }], { responseMimeType: "application/json" }, false);
+                reasoningJson = brainRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
+                addLog("Brainstorming Content", "Gemini (Fallback)", "done");
+            } else {
+                throw e;
+            }
+        }
+    } else if (cleanGlmKey && !skipGlm) {
         try {
             addLog("Brainstorming Content", `NVIDIA ${selectedNvidiaModel}`, "running");
             reasoningJson = await callGlmBrain(cleanGlmKey, selectedNvidiaModel, brainPrompt);
@@ -552,18 +579,22 @@ export const generateFlashcardContent = async (
             reasoningJson = brainRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
             addLog("Brainstorming Content", "Gemini (Fallback)", "done");
         }
-    } else {
+    } else if (cleanApiKey) {
         // Fallback to Gemini if GLM key is missing
         const brainParts = [{ text: brainPrompt }];
         addLog("Brainstorming Content", "Gemini", "running");
         const brainRes = await generateWithFallback(cleanApiKey, brainParts, { responseMimeType: "application/json" }, false);
         reasoningJson = brainRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
         addLog("Brainstorming Content", "Gemini", "done");
+    } else if (primaryProvider) {
+        addLog("Brainstorming Content", primaryProvider.label, "running");
+        reasoningJson = await callTextProvider(primaryProvider, brainPrompt, { jsonMode: true });
+        addLog("Brainstorming Content", primaryProvider.label, "done");
     }
 
-    // Final Review (Conflict Resolution & Polish) by Gemini
+    // Final Review (Conflict Resolution & Polish)
     const reviewPrompt = `You are a strict TOPIK judge and professional Burmese translator.
-A Korean tutor (Nvidia API) generated the following JSON output based on the user's input.
+A Korean tutor generated the following JSON output based on the user's input.
 Your tasks:
 1. Cross-check for accuracy against the original input.
 2. Review and fix any Korean spelling or awkward phrasing.
@@ -583,11 +614,15 @@ ${sysPrompt}
 
 Output ONLY the final, corrected JSON.`;
 
-    const reviewParts = [{ text: reviewPrompt }];
-    addLog("Finalizing & Translating", "Gemini", "running");
-    const reviewRes = await generateWithFallback(cleanApiKey, reviewParts, { responseMimeType: "application/json" }, false);
-    addLog("Finalizing & Translating", "Gemini", "done");
-    let finalJsonStr = reviewRes.candidates?.[0]?.content?.parts?.[0]?.text || reasoningJson;
+    let finalJsonStr = reasoningJson;
+    const qaTarget = effectiveSettings.activeProvider === 'auto' && cleanApiKey
+      ? resolveProviderCredential('gemini', effectiveSettings)
+      : (reviewerProvider || resolveProviderCredential('gemini', effectiveSettings));
+    if (qaTarget) {
+      addLog("Finalizing & Translating", qaTarget.label, "running");
+      finalJsonStr = await callTextProvider(qaTarget, reviewPrompt, { jsonMode: true });
+      addLog("Finalizing & Translating", qaTarget.label, "done");
+    }
 
     finalJsonStr = cleanJson(finalJsonStr);
     let jsonResponse;

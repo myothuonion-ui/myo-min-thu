@@ -11,11 +11,13 @@ import {
   getStudioControls,
   getUserConnection,
   json,
+  listChapterSources,
   normalizeScheduleInput,
   processGenerationQueue,
   prepareQuestionDelivery,
   requireUser,
   reviewEditedStudioQuestion,
+  runImmediateAutoSendLoop,
   validateStudioEditInput,
   runToClient,
   connectTelegramBot,
@@ -34,10 +36,11 @@ async function getOwnedSchedule(id: string, ownerId: string): Promise<ScheduleRe
 }
 
 async function dashboard(ownerId: string) {
-  const [schedules, connection, controls] = await Promise.all([
+  const [schedules, connection, controls, chapterSourceResult] = await Promise.all([
     adminRest(`telegram_schedules?select=*&owner_id=eq.${ownerId}&order=updated_at.desc&limit=100`),
     getUserConnection(ownerId),
     getStudioControls(ownerId),
+    listChapterSources().catch(() => ({ chapters: [] })),
   ]);
   const safeSchedules = Array.isArray(schedules) ? schedules as ScheduleRecord[] : [];
   const scheduleIds = safeSchedules.map((schedule) => schedule.id);
@@ -61,9 +64,10 @@ async function dashboard(ownerId: string) {
   const questionById = new Map<string, any>((Array.isArray(questionRows) ? questionRows : []).map((question: any) => [question.id, question.content_payload]));
   const geminiReady = Boolean(connection?.gemini_ready);
   const nvidiaReady = Boolean(connection?.nvidia_ready);
+  const providerReady = Boolean(connection?.provider_ready || geminiReady || nvidiaReady);
   return {
     controls: { paused: controls.paused, dailyLimit: controls.daily_limit, timezone: controls.timezone, lastPublishAt: controls.last_claim_at || null },
-    configured: { telegram: Boolean(connection), gemini: geminiReady, nvidia: nvidiaReady, ready: Boolean(connection && geminiReady && nvidiaReady) },
+    configured: { telegram: Boolean(connection), gemini: geminiReady, nvidia: nvidiaReady, providerReady, ready: Boolean(connection && providerReady) },
     destination: connection?.destination_label || null,
     connection: connection ? {
       connected: true,
@@ -73,9 +77,11 @@ async function dashboard(ownerId: string) {
       channelTitle: connection.channel_title || null,
       geminiReady: connection.gemini_ready,
       nvidiaReady: nvidiaReady,
+      providerReady,
       updatedAt: connection.updated_at || null,
     } : null,
     schedules: safeSchedules.map(scheduleToClient),
+    chapterSources: chapterSourceResult.chapters,
     recentRuns: (Array.isArray(runs) ? runs : []).map(runToClient),
     queuedPosts: (Array.isArray(postRows) ? postRows : []).sort((a: any, b: any) => Number(a.id) - Number(b.id)).map((item: any) => ({
       id: item.id,
@@ -136,7 +142,11 @@ Deno.serve(async (req: Request) => {
     if (user instanceof Response) return user;
     if (!req.headers.get('x-telegram-bot-token')) await adminRest('telegram_automation_owners?on_conflict=owner_id',{method:'POST',headers:{Prefer:'resolution=ignore-duplicates'},body:JSON.stringify({owner_id:user.id})});
     if (req.method === 'GET') return json(await dashboard(user.id));
-    if (body.providerKeys && ['save_schedule','preview_schedule','run_now','edit_post'].includes(action)) await syncUserAutomationKeys(user.id,body.providerKeys);
+    if (body.providerKeys && ['save_schedule','preview_schedule','run_now','auto_send_now','edit_post'].includes(action)) await syncUserAutomationKeys(user.id,body.providerKeys);
+
+    if (action === 'chapter_sources') {
+      return json(await listChapterSources());
+    }
 
     if (action === 'save_controls') {
       const controls = body?.controls || {};
@@ -186,7 +196,7 @@ Deno.serve(async (req: Request) => {
       const settings = normalizeStudioSettings(body.studioSettings);
       const editedContent = validateStudioEditInput(body.content);
       const config = await automationConfiguration(user.id);
-      if (!config.ready) return json({ error: 'Connect your Gemini and NVIDIA keys before reviewing edits.' }, 409);
+      if (!config.ready) return json({ error: 'Configure an AI provider API key in Settings before reviewing edits.' }, 409);
       const revision = Number(body.revision);
       if (!Number.isSafeInteger(revision) || revision < 0) return json({ error: 'Refresh this post before editing.' }, 409);
       const claimed = await adminRest(`telegram_run_items?id=eq.${item.id}&revision=eq.${revision}&status=in.(draft,held,queued)`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ status: 'editing', qa_status: 'checking', revision: revision + 1, content_override: editedContent, studio_settings: settings, output_mode: body.outputMode, error: null }) });
@@ -194,7 +204,7 @@ Deno.serve(async (req: Request) => {
       EdgeRuntime.waitUntil((async () => {
         let prepared: Awaited<ReturnType<typeof prepareQuestionDelivery>> | null = null;
         try {
-          const content = await reviewEditedStudioQuestion(editedContent, item.chapter_number, config);
+          const content = await reviewEditedStudioQuestion(editedContent, item.chapter_number, config, schedule);
           prepared = await prepareQuestionDelivery({ ...schedule, studio_settings: settings }, item.run_id, item.chapter_number, content, item.sequence_number, config, body.outputMode);
           await adminRest(`telegram_run_items?id=eq.${item.id}&revision=eq.${revision + 1}&status=eq.editing`, { method: 'PATCH', body: JSON.stringify({ content_override: content, studio_settings: settings, status: item.status === 'draft' ? 'draft' : 'held', qa_status: 'approved', output_mode: prepared.outputMode, media_path: prepared.mediaPath, media_paths: prepared.mediaPaths, audio_path: prepared.audioPath, error: null }) });
           await deleteDeliveryMedia({ mediaPath: item.media_path, mediaPaths: item.media_paths, audioPath: item.audio_path });
@@ -257,6 +267,44 @@ Deno.serve(async (req: Request) => {
       if (!schedule) return json({ error: 'Schedule not found.' }, 404);
       const run = await executeSchedule(schedule, 'manual', `manual:${new Date().toISOString()}:${crypto.randomUUID()}`);
       return json({ ok: true, run });
+    }
+
+    if (action === 'auto_send_now') {
+      const config = await automationConfiguration(user.id);
+      if (!config.telegram) return json({ error: 'Connect your Telegram bot and channel first.' }, 409);
+      if (!config.ready) return json({ error: 'Configure an AI provider API key in Settings before starting Auto-Send.' }, 409);
+
+      let schedule: ScheduleRecord | null = null;
+      if (body?.schedule) {
+        const normalized = normalizeScheduleInput(body.schedule, user);
+        let rows: any;
+        if (normalized.id) {
+          const existing = await getOwnedSchedule(normalized.id, user.id);
+          if (!existing) return json({ error: 'Schedule not found.' }, 404);
+          const { id, ...changes } = normalized;
+          rows = await adminRest(`telegram_schedules?id=eq.${id}&owner_id=eq.${user.id}`, {
+            method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(changes),
+          });
+        } else {
+          const { id: _unused, ...record } = normalized;
+          rows = await adminRest('telegram_schedules', {
+            method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify(record),
+          });
+        }
+        schedule = Array.isArray(rows) ? rows[0] || null : null;
+      } else if (body?.id) {
+        schedule = await getOwnedSchedule(String(body.id), user.id);
+      }
+      if (!schedule) return json({ error: 'Save or configure a plan before starting Auto-Send.' }, 404);
+
+      const immediateSchedule: ScheduleRecord = {
+        ...schedule,
+        post_interval_minutes: 0,
+      };
+      const run = await enqueueSchedule(immediateSchedule, 'manual', `autosend:${crypto.randomUUID()}`, new Date().toISOString());
+      if (!run) throw new Error('Could not queue Auto-Send run.');
+      EdgeRuntime.waitUntil(runImmediateAutoSendLoop(run.id).catch((error) => console.error('Generator Auto-Send loop failed', error)));
+      return json({ ok: true, run, schedule: scheduleToClient(schedule) }, 202);
     }
 
     return json({ error: 'Unknown action.' }, 400);

@@ -8,8 +8,11 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.net.URI
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 class LocalAppServer(
@@ -30,6 +33,8 @@ class LocalAppServer(
                 session.method == Method.GET && session.uri == "/api/health" -> json(200, JSONObject().put("ok", true).put("runtime", "android"))
                 session.method == Method.POST && session.uri == "/api/nvidia-models" -> handleNvidiaModels(session)
                 session.method == Method.POST && session.uri == "/api/glm-chat" -> handleGlm(session)
+                session.method == Method.POST && session.uri == "/api/provider-models" -> handleProviderModels(session)
+                session.method == Method.POST && session.uri == "/api/provider-chat" -> handleProviderChat(session)
                 session.method == Method.POST && session.uri == "/api/generate-image" -> handleCloudflare(session)
                 else -> serveWebAsset(session.uri)
             }
@@ -46,6 +51,237 @@ class LocalAppServer(
         return JSONObject(body)
     }
 
+    private fun resolveProviderBaseUrl(provider: String, customBaseUrl: String): String? {
+        return when (provider) {
+            "gemini" -> "https://generativelanguage.googleapis.com/v1beta"
+            "nvidia" -> NVIDIA_API_BASE_URL
+            "openai" -> "https://api.openai.com/v1"
+            "openrouter" -> "https://openrouter.ai/api/v1"
+            "deepseek" -> "https://api.deepseek.com/v1"
+            "groq" -> "https://api.groq.com/openai/v1"
+            "anthropic" -> "https://api.anthropic.com/v1"
+            "custom" -> sanitizeCustomBaseUrl(customBaseUrl)
+            else -> null
+        }
+    }
+
+    private fun sanitizeCustomBaseUrl(raw: String): String? {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isBlank()) return null
+        val uri = try { URI(trimmed) } catch (_: Exception) { return null }
+        if (!uri.scheme.equals("https", ignoreCase = true) || !uri.userInfo.isNullOrBlank()) return null
+        val host = uri.host?.lowercase() ?: return null
+        if (host == "localhost" || host == "metadata.google.internal" || host.endsWith(".local") || host.endsWith(".internal")) return null
+        if (PRIVATE_HOST_PATTERN.containsMatchIn(host)) return null
+        return trimmed
+    }
+
+    private fun isChatModel(id: String): Boolean {
+        if (!PROVIDER_MODEL_PATTERN.matches(id)) return false
+        val lower = id.lowercase()
+        return NON_CHAT_MARKERS.none { lower.contains(it) }
+    }
+
+    private fun modelScore(id: String): List<Double> {
+        val nums = Regex("\\d+(?:\\.\\d+)?").findAll(id).take(4).map { it.value.toDoubleOrNull() ?: 0.0 }.toMutableList()
+        while (nums.size < 4) nums.add(0.0)
+        return nums
+    }
+
+    private fun sortLatestModels(rawIds: List<String>): List<String> {
+        return rawIds.map { it.trim() }
+            .distinct()
+            .filter { isChatModel(it) }
+            .sortedWith { a, b ->
+                val sa = modelScore(a)
+                val sb = modelScore(b)
+                var cmp = 0
+                for (i in 0..3) {
+                    if (sb[i] != sa[i]) {
+                        cmp = sb[i].compareTo(sa[i])
+                        break
+                    }
+                }
+                if (cmp != 0) cmp else a.compareTo(b)
+            }
+    }
+
+    private fun handleProviderModels(session: IHTTPSession): Response {
+        val body = requestJson(session)
+        val provider = body.optString("provider").trim()
+        val apiKey = body.optString("apiKey").replace(Regex("[^\\x20-\\x7E]"), "").trim()
+        val baseUrl = resolveProviderBaseUrl(provider, body.optString("baseUrl"))
+            ?: return json(400, JSONObject().put("error", "Unsupported provider or invalid https:// base URL."))
+
+        val url = when (provider) {
+            "gemini" -> {
+                if (apiKey.isBlank()) return json(400, JSONObject().put("error", "Enter your Gemini API key first."))
+                "$baseUrl/models?pageSize=200"
+            }
+            "anthropic" -> {
+                if (apiKey.isBlank()) return json(400, JSONObject().put("error", "Enter your Anthropic API key first."))
+                "$baseUrl/models?limit=100"
+            }
+            else -> {
+                if (provider !in listOf("nvidia", "openrouter") && apiKey.isBlank()) {
+                    return json(400, JSONObject().put("error", "Enter your $provider API key first."))
+                }
+                "$baseUrl/models"
+            }
+        }
+
+        val requestBuilder = Request.Builder().url(url).get()
+        when (provider) {
+            "gemini" -> requestBuilder.header("x-goog-api-key", apiKey)
+            "anthropic" -> {
+                requestBuilder.header("x-api-key", apiKey)
+                requestBuilder.header("anthropic-version", "2023-06-01")
+            }
+            else -> if (apiKey.isNotBlank()) requestBuilder.header("Authorization", "Bearer $apiKey")
+        }
+
+        http.newCall(requestBuilder.build()).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                return json(response.code, JSONObject().put("error", "$provider model list failed (${response.code}): ${text.take(400)}"))
+            }
+            val parsed = JSONObject(text)
+            val rawIds = mutableListOf<String>()
+            if (provider == "gemini") {
+                val arr = parsed.optJSONArray("models") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val methods = obj.optJSONArray("supportedGenerationMethods")
+                    var supportsGen = methods == null
+                    if (methods != null) {
+                        for (m in 0 until methods.length()) {
+                            if (methods.optString(m) == "generateContent") supportsGen = true
+                        }
+                    }
+                    if (supportsGen) rawIds.add(obj.optString("name").removePrefix("models/"))
+                }
+            } else {
+                val arr = parsed.optJSONArray("data") ?: parsed.optJSONArray("models") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").ifBlank { obj.optString("name") }
+                    if (id.isNotBlank()) rawIds.add(id)
+                }
+            }
+            val sorted = sortLatestModels(rawIds)
+            val outModels = JSONArray()
+            sorted.forEach { outModels.put(it) }
+            return json(200, JSONObject()
+                .put("provider", provider)
+                .put("baseUrl", baseUrl)
+                .put("models", outModels)
+                .put("latestModel", sorted.firstOrNull() ?: ""))
+        }
+    }
+
+    private fun handleProviderChat(session: IHTTPSession): Response {
+        val body = requestJson(session)
+        val provider = body.optString("provider").trim()
+        val apiKey = body.optString("apiKey").replace(Regex("[^\\x20-\\x7E]"), "").trim()
+        val model = body.optString("model").trim()
+        val prompt = body.optString("prompt").trim()
+        val systemPrompt = body.optString("systemPrompt").trim()
+        val jsonMode = body.optBoolean("jsonMode", false)
+
+        if (apiKey.isBlank()) return json(400, JSONObject().put("error", "Missing $provider API key."))
+        if (prompt.isBlank()) return json(400, JSONObject().put("error", "Missing prompt."))
+        if (!PROVIDER_MODEL_PATTERN.matches(model)) return json(400, JSONObject().put("error", "Invalid model ID."))
+        val baseUrl = resolveProviderBaseUrl(provider, body.optString("baseUrl"))
+            ?: return json(400, JSONObject().put("error", "Unsupported provider or invalid https:// base URL."))
+
+        val req: Request = when (provider) {
+            "gemini" -> {
+                val encodedModel = URLEncoder.encode(model, "UTF-8").replace("+", "%20")
+                val genCfg = JSONObject().put("temperature", if (jsonMode) 0.35 else 0.4)
+                if (jsonMode) genCfg.put("responseMimeType", "application/json")
+                val payload = JSONObject()
+                    .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                    .put("generationConfig", genCfg)
+                if (systemPrompt.isNotBlank()) {
+                    payload.put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+                }
+                Request.Builder()
+                    .url("$baseUrl/models/$encodedModel:generateContent")
+                    .header("x-goog-api-key", apiKey)
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+            }
+            "anthropic" -> {
+                val payload = JSONObject()
+                    .put("model", model)
+                    .put("max_tokens", 4096)
+                    .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
+                if (systemPrompt.isNotBlank()) payload.put("system", systemPrompt)
+                Request.Builder()
+                    .url("$baseUrl/messages")
+                    .header("x-api-key", apiKey)
+                    .header("anthropic-version", "2023-06-01")
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+            }
+            else -> {
+                val messages = JSONArray()
+                if (systemPrompt.isNotBlank()) messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
+                messages.put(JSONObject().put("role", "user").put("content", prompt))
+                val payload = JSONObject().put("model", model).put("messages", messages)
+                if (jsonMode && provider in listOf("openai", "deepseek", "groq")) {
+                    payload.put("response_format", JSONObject().put("type", "json_object"))
+                }
+                Request.Builder()
+                    .url("$baseUrl/chat/completions")
+                    .header("Authorization", "Bearer $apiKey")
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+            }
+        }
+
+        http.newCall(req).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                return json(response.code, JSONObject().put("error", "$provider API failed (${response.code}): ${raw.take(500)}"))
+            }
+            val parsed = JSONObject(raw)
+            val contentText = when (provider) {
+                "gemini" -> {
+                    val parts = parsed.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                    val sb = StringBuilder()
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) sb.append(parts.optJSONObject(i)?.optString("text").orEmpty())
+                    }
+                    sb.toString().trim()
+                }
+                "anthropic" -> {
+                    val content = parsed.optJSONArray("content")
+                    val sb = StringBuilder()
+                    if (content != null) {
+                        for (i in 0 until content.length()) {
+                            val block = content.optJSONObject(i)
+                            if (block?.optString("type") == "text") sb.append(block.optString("text"))
+                        }
+                    }
+                    sb.toString().trim()
+                }
+                else -> parsed.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty().trim()
+            }
+            if (contentText.isBlank()) {
+                return json(502, JSONObject().put("error", "$provider returned an empty response."))
+            }
+            return json(200, JSONObject()
+                .put("provider", provider)
+                .put("model", model)
+                .put("text", contentText)
+                .put("choices", JSONArray().put(JSONObject().put("message", JSONObject().put("content", contentText)))))
+        }
+    }
+
     private fun handleGlm(session: IHTTPSession): Response {
         val body = requestJson(session)
         val apiKey = body.optString("apiKey").trim()
@@ -57,7 +293,7 @@ class LocalAppServer(
 
         val payload = JSONObject()
             .put("model", model)
-            .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
 
         val request = Request.Builder()
             .url("$NVIDIA_API_BASE_URL/chat/completions")
@@ -87,8 +323,8 @@ class LocalAppServer(
         http.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) return json(response.code, JSONObject().put("error", "NVIDIA model list failed: ${response.code} $text"))
-            val data = JSONObject(text).optJSONArray("data") ?: org.json.JSONArray()
-            val models = org.json.JSONArray()
+            val data = JSONObject(text).optJSONArray("data") ?: JSONArray()
+            val models = JSONArray()
             for (index in 0 until data.length()) {
                 val id = data.optJSONObject(index)?.optString("id").orEmpty()
                 if (NVIDIA_MODEL_PATTERN.matches(id)) models.put(id)
@@ -101,6 +337,14 @@ class LocalAppServer(
         private const val NVIDIA_API_BASE_URL = "https://integrate.api.nvidia.com/v1"
         private const val DEFAULT_NVIDIA_MODEL = "google/gemma-4-31b-it"
         private val NVIDIA_MODEL_PATTERN = Regex("^[A-Za-z0-9._/-]{3,128}$")
+        private val PROVIDER_MODEL_PATTERN = Regex("^[A-Za-z0-9._:/-]{2,140}$")
+        private val PRIVATE_HOST_PATTERN = Regex("^(127\\.|10\\.|0\\.|169\\.254\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|::1$|fc|fd|fe80)", RegexOption.IGNORE_CASE)
+        private val NON_CHAT_MARKERS = listOf(
+            "embed", "rerank", "translate", "tts", "whisper", "audio", "speech", "voice", "speaker",
+            "safety", "guard", "moderation", "detector", "video", "sora", "dall-e", "imagen", "veo",
+            "streampetr", "sparsedrive", "bevformer", "cosmos-transfer", "esm", "ising-calibration",
+            "/bnr", "studiovoice", "muse-glimmer", "realtime", "transcribe"
+        )
     }
 
     private fun handleCloudflare(session: IHTTPSession): Response {

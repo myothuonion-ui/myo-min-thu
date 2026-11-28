@@ -5,9 +5,11 @@ import {
   getContentAdminAccessToken,
 } from './supabaseAdminAuthService';
 import type { LogEntry } from './geminiService';
-import { DEFAULT_NVIDIA_MODEL } from './appSettingsService';
+import { DEFAULT_NVIDIA_MODEL, getProviderSettings } from './appSettingsService';
+import { callTextProvider, resolveGenerationPlan, resolveProviderCredential } from './providerChatService';
+import { GEMINI_TEXT_MODELS } from '../supabase/functions/_shared/gemini-models';
 
-const TEXT_MODELS = ['gemini-3.7-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview'];
+const TEXT_MODELS = GEMINI_TEXT_MODELS;
 const SAVE_KNOWLEDGE_URL = `${CONTENT_BANK_SUPABASE_URL}/functions/v1/save-knowledge`;
 
 export interface KnowledgeAtom {
@@ -45,8 +47,9 @@ function cleanJson(value: string) {
 }
 
 async function geminiText(apiKey: string, parts: any[], config: any = {}) {
+  const models = Array.from(new Set([getProviderSettings().geminiModel, ...TEXT_MODELS].filter(Boolean)));
   let lastError: any = null;
-  for (const model of TEXT_MODELS) {
+  for (const model of models) {
     try {
       const ai = new GoogleGenAI({ apiKey });
       const response = await ai.models.generateContent({ model, contents: { parts }, config });
@@ -102,12 +105,24 @@ export async function extractKnowledgeAtoms(
   const selectedNvidiaModel = /^[A-Za-z0-9._/-]{3,128}$/.test((nvidiaModel || '').trim())
     ? (nvidiaModel || '').trim()
     : DEFAULT_NVIDIA_MODEL;
-  if (!geminiKey) throw new Error('Gemini API key is required.');
+  const settingsSnapshot = getProviderSettings();
+  const effectiveSettings = {
+    ...settingsSnapshot,
+    geminiApiKey: geminiKey || settingsSnapshot.geminiApiKey,
+    glmApiKey: glmKey || settingsSnapshot.glmApiKey,
+    nvidiaModel: selectedNvidiaModel,
+  };
+  const plan = resolveGenerationPlan(effectiveSettings);
+  const primaryProvider = plan.generator || resolveProviderCredential('gemini', effectiveSettings) || resolveProviderCredential('nvidia', effectiveSettings);
+  const reviewerProvider = plan.reviewer || primaryProvider;
+
+  if (!geminiKey && !primaryProvider) throw new Error('Save an AI provider API key in Settings first.');
 
   const log = (step: string, model: string, status: LogEntry['status']) => onProgress?.({ step, model, status, time: new Date().toLocaleTimeString() });
   let faithfulSource = sourceText.trim();
 
   if (imageData) {
+    if (!geminiKey) throw new Error('Gemini API key is required to extract text from attached images.');
     log('Reading Source', 'Gemini Vision', 'running');
     faithfulSource = await geminiText(geminiKey, [
       { text: `Faithfully extract the Korean educational content from this attached image or PDF for EPS-TOPIK Chapter ${chapter}. Keep headings, vocabulary, grammar points, short examples, signs, procedures, and factual statements. Do not invent missing text. User notes: ${sourceText || '(none)'}` },
@@ -136,7 +151,11 @@ OUTPUT JSON ONLY:
 ${ATOM_SCHEMA}`;
 
   let draft = '';
-  if (glmKey) {
+  if (effectiveSettings.activeProvider !== 'auto' && primaryProvider) {
+    log('Extracting Knowledge', primaryProvider.label, 'running');
+    draft = await callTextProvider(primaryProvider, extractionPrompt, { jsonMode: true });
+    log('Extracting Knowledge', primaryProvider.label, 'done');
+  } else if (glmKey) {
     try {
       log('Extracting Knowledge', `NVIDIA ${selectedNvidiaModel}`, 'running');
       draft = await callGlm(glmKey, selectedNvidiaModel, extractionPrompt);
@@ -146,10 +165,14 @@ ${ATOM_SCHEMA}`;
       draft = await geminiText(geminiKey, [{ text: extractionPrompt }], { responseMimeType: 'application/json' });
       log('Extracting Knowledge', 'Gemini fallback', 'done');
     }
-  } else {
+  } else if (geminiKey) {
     log('Extracting Knowledge', 'Gemini', 'running');
     draft = await geminiText(geminiKey, [{ text: extractionPrompt }], { responseMimeType: 'application/json' });
     log('Extracting Knowledge', 'Gemini', 'done');
+  } else if (primaryProvider) {
+    log('Extracting Knowledge', primaryProvider.label, 'running');
+    draft = await callTextProvider(primaryProvider, extractionPrompt, { jsonMode: true });
+    log('Extracting Knowledge', primaryProvider.label, 'done');
   }
 
   const qaPrompt = `Independently verify these EPS-TOPIK knowledge atoms against the source.
@@ -164,9 +187,15 @@ ${draft}
 SCHEMA:
 ${ATOM_SCHEMA}`;
 
-  log('Knowledge QA', 'Gemini', 'running');
-  const reviewed = await geminiText(geminiKey, [{ text: qaPrompt }], { responseMimeType: 'application/json' });
-  log('Knowledge QA', 'Gemini', 'done');
+  const qaTarget = effectiveSettings.activeProvider === 'auto' && geminiKey
+    ? resolveProviderCredential('gemini', effectiveSettings)
+    : (reviewerProvider || resolveProviderCredential('gemini', effectiveSettings));
+  let reviewed = draft;
+  if (qaTarget) {
+    log('Knowledge QA', qaTarget.label, 'running');
+    reviewed = await callTextProvider(qaTarget, qaPrompt, { jsonMode: true });
+    log('Knowledge QA', qaTarget.label, 'done');
+  }
 
   let parsed: any;
   try {

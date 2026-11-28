@@ -1,10 +1,12 @@
 import { GoogleGenAI } from '@google/genai';
 import { ListeningData } from '../types';
 import type { LogEntry } from './geminiService';
-import { DEFAULT_NVIDIA_MODEL, getListeningVoiceSettings } from './appSettingsService';
+import { DEFAULT_NVIDIA_MODEL, getListeningVoiceSettings, getProviderSettings } from './appSettingsService';
 import { assertValidGeneratedContent } from './generationValidationService';
+import { callTextProvider, resolveGenerationPlan, resolveProviderCredential } from './providerChatService';
+import { GEMINI_TEXT_MODELS } from '../supabase/functions/_shared/gemini-models';
 
-const TEXT_MODELS = ['gemini-3.7-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview'];
+const TEXT_MODELS = GEMINI_TEXT_MODELS;
 const TTS_MODEL = 'gemini-3.1-flash-tts-preview';
 
 function sanitizeKey(value?: string): string {
@@ -19,8 +21,9 @@ function cleanJson(value: string): string {
 }
 
 async function geminiText(apiKey: string, parts: any[], config: any = {}) {
+  const models = Array.from(new Set([getProviderSettings().geminiModel, ...TEXT_MODELS].filter(Boolean)));
   let lastError: any = null;
-  for (const model of TEXT_MODELS) {
+  for (const model of models) {
     try {
       const ai = new GoogleGenAI({ apiKey });
       const response = await ai.models.generateContent({ model, contents: { parts }, config });
@@ -192,7 +195,19 @@ export async function generateListeningContent(
   const selectedNvidiaModel = /^[A-Za-z0-9._/-]{3,128}$/.test((nvidiaModel || '').trim())
     ? (nvidiaModel || '').trim()
     : DEFAULT_NVIDIA_MODEL;
-  if (!geminiKey) throw new Error('Gemini API key is required for Listening + TTS.');
+  const settingsSnapshot = getProviderSettings();
+  const effectiveSettings = {
+    ...settingsSnapshot,
+    geminiApiKey: geminiKey || settingsSnapshot.geminiApiKey,
+    glmApiKey: glmKey || settingsSnapshot.glmApiKey,
+    nvidiaModel: selectedNvidiaModel,
+  };
+  const plan = resolveGenerationPlan(effectiveSettings);
+  const primaryProvider = plan.generator || resolveProviderCredential('gemini', effectiveSettings) || resolveProviderCredential('nvidia', effectiveSettings);
+  const reviewerProvider = plan.reviewer || primaryProvider;
+
+  if (options.includeAudio && !geminiKey) throw new Error('Gemini API key is required for Listening TTS audio.');
+  if (!geminiKey && !primaryProvider) throw new Error('Save an AI provider API key in Settings first.');
 
   const log = (step: string, model: string, status: LogEntry['status']) => {
     onProgress?.({ step, model, status, time: new Date().toLocaleTimeString() });
@@ -200,6 +215,7 @@ export async function generateListeningContent(
 
   let normalized = sourceInput.trim();
   if (imageData) {
+    if (!geminiKey) throw new Error('Gemini API key is required to read attached images.');
     log('Reading Source', 'Gemini Vision', 'running');
     const extracted = await geminiText(geminiKey, [
       { text: `Extract the Korean learning content and important visual context from this image accurately. User instruction: ${sourceInput || 'Create an EPS-TOPIK listening item from this source.'}` },
@@ -231,7 +247,11 @@ OUTPUT JSON:
 ${LISTENING_SCHEMA}`;
 
   let draft = '';
-  if (glmKey) {
+  if (effectiveSettings.activeProvider !== 'auto' && primaryProvider) {
+    log('Writing Listening Question', primaryProvider.label, 'running');
+    draft = await callTextProvider(primaryProvider, brainPrompt, { jsonMode: true });
+    log('Writing Listening Question', primaryProvider.label, 'done');
+  } else if (glmKey) {
     try {
       log('Writing Listening Question', `NVIDIA ${selectedNvidiaModel}`, 'running');
       draft = await callGlm(glmKey, selectedNvidiaModel, brainPrompt);
@@ -241,10 +261,14 @@ ${LISTENING_SCHEMA}`;
       draft = await geminiText(geminiKey, [{ text: brainPrompt }], { responseMimeType: 'application/json' });
       log('Writing Listening Question', 'Gemini fallback', 'done');
     }
-  } else {
+  } else if (geminiKey) {
     log('Writing Listening Question', 'Gemini', 'running');
     draft = await geminiText(geminiKey, [{ text: brainPrompt }], { responseMimeType: 'application/json' });
     log('Writing Listening Question', 'Gemini', 'done');
+  } else if (primaryProvider) {
+    log('Writing Listening Question', primaryProvider.label, 'running');
+    draft = await callTextProvider(primaryProvider, brainPrompt, { jsonMode: true });
+    log('Writing Listening Question', primaryProvider.label, 'done');
   }
 
   const reviewPrompt = `You are the final EPS-TOPIK judge. Independently verify this listening item against the source.
@@ -263,9 +287,15 @@ ${draft}
 SCHEMA:
 ${LISTENING_SCHEMA}`;
 
-  log('Independent QA', 'Gemini', 'running');
-  const reviewed = await geminiText(geminiKey, [{ text: reviewPrompt }], { responseMimeType: 'application/json' });
-  log('Independent QA', 'Gemini', 'done');
+  const qaTarget = effectiveSettings.activeProvider === 'auto' && geminiKey
+    ? resolveProviderCredential('gemini', effectiveSettings)
+    : (reviewerProvider || resolveProviderCredential('gemini', effectiveSettings));
+  let reviewed = draft;
+  if (qaTarget) {
+    log('Independent QA', qaTarget.label, 'running');
+    reviewed = await callTextProvider(qaTarget, reviewPrompt, { jsonMode: true });
+    log('Independent QA', qaTarget.label, 'done');
+  }
 
   let parsed: ListeningData;
   try {
