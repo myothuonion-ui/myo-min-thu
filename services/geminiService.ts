@@ -1,8 +1,17 @@
 import { GoogleGenAI } from '@google/genai';
 import { FlashcardContent, FlashcardType } from '../types';
 import { assertValidGeneratedContent } from './generationValidationService';
-import { DEFAULT_NVIDIA_MODEL, getProviderSettings } from './appSettingsService';
+import { DEFAULT_NVIDIA_MODEL, getBrainLevel, getProviderSettings } from './appSettingsService';
 import { GEMINI_TEXT_MODELS } from '../supabase/functions/_shared/gemini-models';
+import {
+  STATIC_EXAM_SYSTEM_PREFIX,
+  buildAutoRepairPrompt,
+  buildUnifiedSinglePrompt,
+  normalizeBrainLevel,
+  normalizedTemperatureFor,
+  validateExamQuestionCode,
+  type BrainLevel,
+} from '../supabase/functions/_shared/exam-brain';
 import { callTextProvider, resolveGenerationPlan, resolveProviderCredential } from './providerChatService';
 
 // Models ordered with the user-verified latest flash-lite and flash models first
@@ -111,7 +120,7 @@ Format:
      - For "Same/Different", build distractors systematically: change time, switch actor, reverse cause/effect.
      - Do NOT make the correct answer obvious by copying a full sentence from the passage while making wrong answers unrelated. Use PARAPHRASING.
   4. VERIFICATION: If it's a negative question (아닌 것/다른 것), double-check polarity. Check all numbers/times against the passage.
-  5. EXPLANATION: The explanation_mm MUST be entirely in Myanmar language, explaining why the answer is correct AND why distractors are wrong based on the passage.
+  5. EXPLANATION: Keep "explanation_mm" as a concise 1-sentence Myanmar summary (<= 140 chars) for JSON/DB storage only. Never print explanations on the visual card.
   
   Output strictly in this JSON format:
   {
@@ -126,7 +135,7 @@ Format:
       { "id": 4, "text": "Option 4" }
     ],
     "correct_answer": "The exact text of the correct option",
-    "explanation_mm": "Detailed explanation in Myanmar language."
+    "explanation_mm": "Concise 1-sentence summary in Myanmar (<= 140 chars)."
   }`,
   line: `You are an expert EPS-TOPIK Exam Creator specializing in the New System (စနစ်သစ်) format.
 Create a grammar or particle check question using the underline format.
@@ -393,7 +402,8 @@ export const generateFlashcardContent = async (
   nvidiaModel?: string,
   cfAccountId?: string,
   cfApiToken?: string,
-  onProgress?: (log: LogEntry) => void
+  onProgress?: (log: LogEntry) => void,
+  brainLevel?: BrainLevel,
 ): Promise<FlashcardContent> => {
   const addLog = (step: string, model: string, status: 'running' | 'done' | 'error') => {
       if (onProgress) {
@@ -428,6 +438,8 @@ export const generateFlashcardContent = async (
 
     const finalPrompt = prompt || (imageData ? "Please analyze this image." : "");
     const sysPrompt = SYSTEM_PROMPTS[mode] || "Output valid JSON.";
+    const activeBrainLevel = normalizeBrainLevel(brainLevel || getBrainLevel());
+    const genTemp = normalizedTemperatureFor(activeBrainLevel, false);
 
     // ==========================================
     // MODE 12: IMAGE REMASTER
@@ -469,26 +481,19 @@ export const generateFlashcardContent = async (
         addLog("Extracting Text (OCR)", "Gemini Vision", "done");
         extractedText = ocrRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
         normalizedInput = `User Prompt: ${finalPrompt}\nExtracted Image Content: ${extractedText}`;
-    } else if (cleanApiKey && (effectiveSettings.activeProvider === 'auto' || effectiveSettings.activeProvider === 'gemini')) {
+    } else if (mode === 'motivation') {
         let historyConstraint = "";
-        if (mode === 'motivation' && motivationHistory && motivationHistory.length > 0) {
+        if (motivationHistory && motivationHistory.length > 0) {
             historyConstraint = `\n\nIMPORTANT: Do NOT generate any quotes similar to these past quotes: ${motivationHistory.join(' | ')}`;
         }
-        const normParts = [
-            { text: `Clean up and normalize the following input. If it contains noisy text, fix it. Extract the core meaning or question. Output only the normalized text.\n\nInput: ${finalPrompt}${historyConstraint}` }
-        ];
-        addLog("Normalizing Input", "Gemini", "running");
-        const normRes = await generateWithFallback(cleanApiKey, normParts, {}, false);
-        addLog("Normalizing Input", "Gemini", "done");
-        normalizedInput = normRes.candidates?.[0]?.content?.parts?.[0]?.text || finalPrompt;
-    } else if (primaryProvider) {
-        let historyConstraint = "";
-        if (mode === 'motivation' && motivationHistory && motivationHistory.length > 0) {
-            historyConstraint = `\n\nIMPORTANT: Do NOT generate any quotes similar to these past quotes: ${motivationHistory.join(' | ')}`;
+        if (primaryProvider) {
+            addLog("Normalizing Input", primaryProvider.label, "running");
+            normalizedInput = await callTextProvider(primaryProvider, `Extract or craft a fresh Korean motivational theme.\n\nInput: ${finalPrompt}${historyConstraint}`, { temperature: genTemp });
+            addLog("Normalizing Input", primaryProvider.label, "done");
         }
-        addLog("Normalizing Input", primaryProvider.label, "running");
-        normalizedInput = await callTextProvider(primaryProvider, `Clean up and normalize the following input. If it contains noisy text, fix it. Extract the core meaning or question. Output only the normalized text.\n\nInput: ${finalPrompt}${historyConstraint}`);
-        addLog("Normalizing Input", primaryProvider.label, "done");
+    } else {
+        // Save 1 full LLM call for already-clean text or pre-sliced Database Source context
+        normalizedInput = finalPrompt.trim();
     }
 
     // ==========================================
@@ -545,7 +550,16 @@ export const generateFlashcardContent = async (
     // (For all other modes: vocab, grammar, reading, line, etc.)
     // ==========================================
     let reasoningJson = "";
-    const brainPrompt = `You are an expert Korean language teacher. Analyze the following input and generate the requested educational content.\n\n${CARD_FIT_CONTRACT}\n\nInput:\n${normalizedInput}\n\nRequired Format:\n${sysPrompt}\n\nOutput strictly valid JSON.`;
+    const isUnifiedExamMode = mode === 'blank' || mode === 'reading';
+    const brainPrompt = isUnifiedExamMode
+      ? buildUnifiedSinglePrompt({
+          skill: mode,
+          difficulty: activeBrainLevel,
+          contextText: normalizedInput,
+          cardFitContract: CARD_FIT_CONTRACT,
+          formatSpec: sysPrompt,
+        })
+      : `${STATIC_EXAM_SYSTEM_PREFIX}\n\n${CARD_FIT_CONTRACT}\n\nDifficulty Level: ${activeBrainLevel.toUpperCase()}\n\nInput:\n${normalizedInput}\n\nRequired Format:\n${sysPrompt}\n\nOutput strictly valid JSON.`;
     
     // Simple Line optimization
     let skipGlm = false;
@@ -554,12 +568,12 @@ export const generateFlashcardContent = async (
     if (effectiveSettings.activeProvider !== 'auto' && primaryProvider) {
         addLog("Brainstorming Content", primaryProvider.label, "running");
         try {
-            reasoningJson = await callTextProvider(primaryProvider, brainPrompt, { jsonMode: true });
+            reasoningJson = await callTextProvider(primaryProvider, brainPrompt, { systemPrompt: STATIC_EXAM_SYSTEM_PREFIX, jsonMode: true, temperature: genTemp });
             addLog("Brainstorming Content", primaryProvider.label, "done");
         } catch (e) {
             if (cleanApiKey && primaryProvider.provider !== 'gemini') {
                 addLog("Brainstorming Content", "Gemini (Fallback)", "running");
-                const brainRes = await generateWithFallback(cleanApiKey, [{ text: brainPrompt }], { responseMimeType: "application/json" }, false);
+                const brainRes = await generateWithFallback(cleanApiKey, [{ text: brainPrompt }], { responseMimeType: "application/json", temperature: genTemp }, false);
                 reasoningJson = brainRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
                 addLog("Brainstorming Content", "Gemini (Fallback)", "done");
             } else {
@@ -575,7 +589,7 @@ export const generateFlashcardContent = async (
             console.warn("Nvidia API failed, falling back to Gemini for Brain:", e);
             const brainParts = [{ text: brainPrompt }];
             addLog("Brainstorming Content", "Gemini (Fallback)", "running");
-            const brainRes = await generateWithFallback(cleanApiKey, brainParts, { responseMimeType: "application/json" }, false);
+            const brainRes = await generateWithFallback(cleanApiKey, brainParts, { responseMimeType: "application/json", temperature: genTemp }, false);
             reasoningJson = brainRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
             addLog("Brainstorming Content", "Gemini (Fallback)", "done");
         }
@@ -583,17 +597,19 @@ export const generateFlashcardContent = async (
         // Fallback to Gemini if GLM key is missing
         const brainParts = [{ text: brainPrompt }];
         addLog("Brainstorming Content", "Gemini", "running");
-        const brainRes = await generateWithFallback(cleanApiKey, brainParts, { responseMimeType: "application/json" }, false);
+        const brainRes = await generateWithFallback(cleanApiKey, brainParts, { responseMimeType: "application/json", temperature: genTemp }, false);
         reasoningJson = brainRes.candidates?.[0]?.content?.parts?.[0]?.text || "";
         addLog("Brainstorming Content", "Gemini", "done");
     } else if (primaryProvider) {
         addLog("Brainstorming Content", primaryProvider.label, "running");
-        reasoningJson = await callTextProvider(primaryProvider, brainPrompt, { jsonMode: true });
+        reasoningJson = await callTextProvider(primaryProvider, brainPrompt, { systemPrompt: STATIC_EXAM_SYSTEM_PREFIX, jsonMode: true, temperature: genTemp });
         addLog("Brainstorming Content", primaryProvider.label, "done");
     }
 
     // Final Review (Conflict Resolution & Polish)
-    const reviewPrompt = `You are a strict TOPIK judge and professional Burmese translator.
+    const reviewPrompt = isUnifiedExamMode
+      ? `Check this EPS-TOPIK ${mode} item against the input context (Difficulty: ${activeBrainLevel.toUpperCase()}). Verify Korean accuracy, single unambiguous answer, 3 plausible distractors, "--------" blank (if blank), and a concise 1-sentence Myanmar summary in explanation_mm (<= 140 chars).\n${CARD_FIT_CONTRACT}\nContext:\n${normalizedInput}\nCandidate JSON:\n${reasoningJson}\nReturn ONLY the corrected JSON.`
+      : `You are a strict TOPIK judge and professional Burmese translator.
 A Korean tutor generated the following JSON output based on the user's input.
 Your tasks:
 1. Cross-check for accuracy against the original input.
@@ -619,9 +635,9 @@ Output ONLY the final, corrected JSON.`;
       ? resolveProviderCredential('gemini', effectiveSettings)
       : (reviewerProvider || resolveProviderCredential('gemini', effectiveSettings));
     if (qaTarget) {
-      addLog("Finalizing & Translating", qaTarget.label, "running");
-      finalJsonStr = await callTextProvider(qaTarget, reviewPrompt, { jsonMode: true });
-      addLog("Finalizing & Translating", qaTarget.label, "done");
+      addLog("Finalizing & Reviewing", qaTarget.label, "running");
+      finalJsonStr = await callTextProvider(qaTarget, reviewPrompt, { jsonMode: true, temperature: 0.1 });
+      addLog("Finalizing & Reviewing", qaTarget.label, "done");
     }
 
     finalJsonStr = cleanJson(finalJsonStr);
@@ -635,6 +651,24 @@ Output ONLY the final, corrected JSON.`;
     
     if (!jsonResponse.type) {
         jsonResponse.type = mode;
+    }
+
+    if (isUnifiedExamMode) {
+      const codeCheck = validateExamQuestionCode(jsonResponse);
+      if (!codeCheck.ok && (qaTarget || primaryProvider)) {
+        const repairTarget = qaTarget || primaryProvider!;
+        addLog("Auto-Repairing Format", repairTarget.label, "running");
+        const repairedRaw = await callTextProvider(repairTarget, buildAutoRepairPrompt(JSON.stringify(jsonResponse), codeCheck.issues), { jsonMode: true, temperature: 0.1 });
+        addLog("Auto-Repairing Format", repairTarget.label, "done");
+        try {
+          const parsedRepair = JSON.parse(cleanJson(repairedRaw));
+          if (parsedRepair && typeof parsedRepair === 'object') {
+            jsonResponse = parsedRepair;
+          }
+        } catch {}
+      } else if (codeCheck.ok && codeCheck.normalized) {
+        jsonResponse = { ...jsonResponse, ...codeCheck.normalized };
+      }
     }
     
     // Attach original image if Traditional mode

@@ -129,14 +129,17 @@ export async function callGeminiTextWithModel(
 export async function callTextProvider(
   cred: ProviderCredential,
   prompt: string,
-  options: { systemPrompt?: string; jsonMode?: boolean } = {},
+  options: { systemPrompt?: string; jsonMode?: boolean; temperature?: number } = {},
 ): Promise<string> {
   if (cred.provider === 'gemini') {
+    const config: Record<string, unknown> = {};
+    if (options.jsonMode) config.responseMimeType = 'application/json';
+    if (typeof options.temperature === 'number') config.temperature = options.temperature;
     return callGeminiTextWithModel(
       cred.apiKey,
       cred.model,
       [{ text: options.systemPrompt ? `${options.systemPrompt}\n\n${prompt}` : prompt }],
-      options.jsonMode ? { responseMimeType: 'application/json' } : {},
+      config,
     );
   }
   if (cred.provider === 'nvidia') {

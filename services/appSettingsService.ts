@@ -10,8 +10,9 @@ import {
   type ExtraProviderId,
   type QaProviderMode,
 } from '../supabase/functions/_shared/ai-providers';
+import { normalizeBrainLevel, type BrainLevel } from '../supabase/functions/_shared/exam-brain';
 
-export type { ActiveProviderMode, AiProviderId, ExtraProviderConfig, ExtraProviderId, QaProviderMode };
+export type { ActiveProviderMode, AiProviderId, BrainLevel, ExtraProviderConfig, ExtraProviderId, QaProviderMode };
 
 export type ProviderSettings = {
   geminiApiKey: string;
@@ -53,6 +54,7 @@ const STORAGE_KEYS = {
   watermarkLogo: 'global_watermark_logo',
   watermarkSettings: 'global_watermark_settings',
   listeningVoiceSettings: 'listening_voice_settings',
+  brainLevel: 'eps_brain_level',
 } as const;
 
 export const APP_SETTINGS_CHANGED_EVENT = 'topik:settings-updated';
@@ -235,6 +237,23 @@ export function saveListeningVoiceSettings(settings: ListeningVoiceSettings) {
     direction: settings.direction.trim().slice(0, 300) || defaultListeningVoices.direction,
   }));
   notifyAppSettingsChanged();
+}
+
+export function getBrainLevel(): BrainLevel {
+  try {
+    return normalizeBrainLevel(localStorage.getItem(STORAGE_KEYS.brainLevel) || 'medium');
+  } catch {
+    return 'medium';
+  }
+}
+
+export function setBrainLevel(level: BrainLevel) {
+  const next = normalizeBrainLevel(level);
+  try {
+    localStorage.setItem(STORAGE_KEYS.brainLevel, next);
+  } catch {}
+  notifyAppSettingsChanged();
+  return next;
 }
 
 export function notifyAppSettingsChanged() {

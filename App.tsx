@@ -6,10 +6,12 @@ import { UnifiedCardEditor } from './components/UnifiedCardEditor';
 import { DatabaseDraftSaver } from './components/DatabaseDraftSaver';
 import { CardFitGuard, type CardFitState } from './components/CardFitGuard';
 import { generateFlashcardContent, LogEntry } from './services/geminiService';
-import { getProviderSettings, getWatermarkSettings } from './services/appSettingsService';
+import { getBrainLevel, getProviderSettings, getWatermarkSettings, onAppSettingsChanged, setBrainLevel, type BrainLevel } from './services/appSettingsService';
 import { saveAndroidCardImage } from './services/androidNativeUpdater';
 import { FlashcardContent, FlashcardType } from './types';
 import { 
+    CheckIcon,
+    ChevronDownIcon,
     CloudArrowDownIcon,
     SparklesIcon, 
     ExclamationTriangleIcon, 
@@ -44,6 +46,9 @@ const App: React.FC = () => {
   // --- STATE ---
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<FlashcardType>('vocab');
+  const [brainLevel, setBrainLevelState] = useState<BrainLevel>(() => getBrainLevel());
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(false);
   const [generationLogs, setGenerationLogs] = useState<LogEntry[]>([]);
   
@@ -100,6 +105,20 @@ const App: React.FC = () => {
     };
     window.addEventListener('topik:load-generator-content', loadGeneratedContent as EventListener);
     return () => window.removeEventListener('topik:load-generator-content', loadGeneratedContent as EventListener);
+  }, []);
+
+  useEffect(() => onAppSettingsChanged(() => {
+    setBrainLevelState(getBrainLevel());
+  }), []);
+
+  useEffect(() => {
+    const handleOutside = (event: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        setDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
   // --- MENU / MODES CONFIG ---
@@ -228,7 +247,8 @@ const App: React.FC = () => {
                   }
                   return [...prev, log];
               });
-          }
+          },
+          brainLevel,
       );
 
       if (runId !== generationRunRef.current) return;
@@ -420,18 +440,85 @@ const App: React.FC = () => {
 
             {/* INPUT SECTION */}
             <div className="flex flex-col gap-3">
-                <section className="ink-generator-compose">
+                <section className="ink-generator-compose" ref={dropdownRef}>
                   <label htmlFor="card-type-select" className="ink-field-label">Card type</label>
                   <select
                     id="card-type-select"
                     value={mode}
                     onChange={(event) => selectMode(event.target.value as FlashcardType)}
-                    className="ink-card-type-select"
+                    className="sr-only"
                     aria-describedby="card-type-description"
                   >
                     {modes.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
                   </select>
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setDropdownOpen((open) => !open)}
+                      aria-expanded={dropdownOpen}
+                      aria-haspopup="listbox"
+                      className="ink-card-type-select ink-dropdown-trigger flex w-full items-center justify-between gap-3 text-left"
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        {currentModeInfo && (
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#e3f1e7] text-[#1c604e]">
+                            <currentModeInfo.icon className="h-4 w-4" />
+                          </span>
+                        )}
+                        <span className="truncate">{currentModeInfo?.label}</span>
+                      </span>
+                      <ChevronDownIcon className={`h-4 w-4 shrink-0 text-[#647b72] transition-transform ${dropdownOpen ? 'rotate-180' : ''}`} />
+                    </button>
+
+                    {dropdownOpen && (
+                      <div role="listbox" aria-label="Card types" className="ink-dropdown-menu">
+                        {modes.map((item) => {
+                          const Icon = item.icon;
+                          const active = item.id === mode;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              onClick={() => {
+                                selectMode(item.id as FlashcardType);
+                                setDropdownOpen(false);
+                              }}
+                              className={`ink-dropdown-item ${active ? 'is-selected' : ''}`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2.5">
+                                <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${active ? 'bg-[#277b62] text-white' : 'bg-[#f5f7f3] text-[#647b72]'}`}>
+                                  <Icon className="h-3.5 w-3.5" />
+                                </span>
+                                <span className="truncate">{item.label}</span>
+                              </span>
+                              {active && <CheckIcon className="h-4 w-4 shrink-0 text-[#277b62]" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
                   <p id="card-type-description" className="ink-card-type-description">{currentModeInfo?.desc}</p>
+
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#e8efe9] pt-2.5">
+                    <span className="text-xs font-bold text-[#647b72]">Brain Level</span>
+                    <div className="ink-brain-pill" role="group" aria-label="Brain Level">
+                      {(['normal', 'medium', 'hard'] as const).map((lvl) => (
+                        <button
+                          key={lvl}
+                          type="button"
+                          onClick={() => setBrainLevelState(setBrainLevel(lvl))}
+                          className={`ink-brain-btn ${brainLevel === lvl ? 'is-active' : ''}`}
+                        >
+                          {lvl === 'normal' ? 'Normal' : lvl === 'medium' ? 'Medium' : 'Hard'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </section>
 
                 {/* QUESTION NUMBER INPUT (Line Mode AND Explain Line Mode AND Simple Line Mode) */}

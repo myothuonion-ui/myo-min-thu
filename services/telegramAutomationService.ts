@@ -36,7 +36,8 @@ export interface TelegramSchedule {
   postIntervalMinutes: number;
   maxPostsPerRun: number | null;
   daysOfWeek: number[];
-  difficulty: 'easy' | 'medium' | 'hard' | 'mixed';
+  difficulty: 'normal' | 'easy' | 'medium' | 'hard' | 'mixed';
+  cardStyle?: 'library' | 'studio';
   captionStyle: 'mixed' | 'friendly' | 'exam' | 'challenge';
   outputMode: TelegramOutputMode;
   chapterStrategy: TelegramChapterStrategy;
@@ -146,7 +147,7 @@ export function getSavedTelegramBotToken(): string {
 function connectionChanged() { window.dispatchEvent(new CustomEvent('topik:telegram-connection-changed')); }
 
 function emptyDashboard(): TelegramAutomationDashboard {
-  return { configured:{telegram:false,gemini:false,nvidia:false,ready:false},destination:null,connection:null,schedules:[],recentRuns:[],queuedPosts:[] };
+  return { configured: { telegram: false, gemini: false, nvidia: false, ready: false }, destination: null, connection: null, schedules: [], recentRuns: [], queuedPosts: [] };
 }
 
 export function createDefaultChapterPlan(chapter = 1): TelegramChapterPlan {
@@ -184,6 +185,7 @@ export function createDefaultTelegramSchedule(): TelegramSchedule {
     maxPostsPerRun: null,
     daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
     difficulty: 'mixed',
+    cardStyle: 'library',
     captionStyle: 'mixed',
     outputMode: 'auto',
     chapterStrategy: 'sequential',
@@ -198,7 +200,7 @@ async function callAutomation<T>(method: 'GET' | 'POST', body?: Record<string, u
   const token = getSavedTelegramBotToken();
   const connecting = body?.action === 'save_connection';
   if (!token && !connecting) throw new Error('Connect your Telegram bot and channel first.');
-  if (body && ['save_schedule','preview_schedule','run_now','auto_send_now','edit_post'].includes(String(body.action))) {
+  if (body && ['save_schedule', 'preview_schedule', 'run_now', 'auto_send_now', 'edit_post'].includes(String(body.action))) {
     body = { ...body, providerKeys: buildProviderKeysPayload(getProviderSettings()) };
   }
 
@@ -213,7 +215,7 @@ async function callAutomation<T>(method: 'GET' | 'POST', body?: Record<string, u
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status===401 && !connecting) { localStorage.removeItem(BOT_STORAGE_KEY); connectionChanged(); }
+    if (response.status === 401 && !connecting) { localStorage.removeItem(BOT_STORAGE_KEY); connectionChanged(); }
     throw new Error(data?.error || `Telegram automation request failed (${response.status}).`);
   }
   return data as T;
@@ -225,20 +227,20 @@ export async function getTelegramAutomationDashboard(): Promise<TelegramAutomati
 }
 
 export async function saveTelegramConnection(input: SaveTelegramConnectionInput): Promise<TelegramAutomationDashboard> {
-  const botToken=input.botToken.trim() || getSavedTelegramBotToken();
+  const botToken = input.botToken.trim() || getSavedTelegramBotToken();
   if (!isTelegramBotToken(botToken)) throw new Error('Enter the Telegram Bot Token from BotFather.');
-  const connection={...input,botToken,chatId:input.chatId.trim() ? normalizeTelegramDestination(input.chatId) : ''};
+  const connection = { ...input, botToken, chatId: input.chatId.trim() ? normalizeTelegramDestination(input.chatId) : '' };
   const data = await callAutomation<{ dashboard: TelegramAutomationDashboard }>('POST', {
     action: 'save_connection',
     connection,
   });
-  localStorage.setItem(BOT_STORAGE_KEY,botToken);connectionChanged();
+  localStorage.setItem(BOT_STORAGE_KEY, botToken); connectionChanged();
   return data.dashboard;
 }
 
 export async function disconnectTelegramConnection(): Promise<void> {
   await callAutomation('POST', { action: 'disconnect_connection' });
-  localStorage.removeItem(BOT_STORAGE_KEY);connectionChanged();
+  localStorage.removeItem(BOT_STORAGE_KEY); connectionChanged();
 }
 
 export async function saveTelegramSchedule(schedule: TelegramSchedule): Promise<TelegramSchedule> {
@@ -296,5 +298,38 @@ export async function getTelegramChapterSources(): Promise<TelegramChapterSource
 }
 export async function startGeneratorAutoSend(payload: { id?: string; schedule?: TelegramSchedule }): Promise<{ run: TelegramScheduleRun; schedule?: TelegramSchedule }> {
   return callAutomation<{ run: TelegramScheduleRun; schedule?: TelegramSchedule }>('POST', { action: 'auto_send_now', ...payload });
+}
+
+export async function startLibraryQuickAutoSend(params: {
+  chapter: number;
+  skill: TelegramQuestionType;
+  brainLevel: 'normal' | 'medium' | 'hard';
+  includeTextbook: boolean;
+  includeKnowledge: boolean;
+}): Promise<{ run: TelegramScheduleRun; schedule?: TelegramSchedule }> {
+  const counts: TelegramQuestionCounts = { vocab: 0, grammar: 0, blank: 0, reading: 0, listening: 0 };
+  counts[params.skill] = 1;
+  const schedule: TelegramSchedule = {
+    ...createDefaultTelegramSchedule(),
+    name: `Library Quick · Ch ${params.chapter} ${params.skill}`,
+    includeTextbook: params.includeTextbook,
+    includeKnowledge: params.includeKnowledge,
+    postIntervalMinutes: 0,
+    difficulty: params.brainLevel,
+    cardStyle: 'library',
+    outputMode: params.skill === 'listening' ? 'quiz' : 'template',
+    chapterStrategy: 'all',
+    chaptersPerRun: 1,
+    chapterPlans: [
+      {
+        chapter: params.chapter,
+        mode: 'fixed',
+        counts,
+        totalCount: 1,
+        allowedTypes: [params.skill],
+      },
+    ],
+  };
+  return startGeneratorAutoSend({ schedule });
 }
 

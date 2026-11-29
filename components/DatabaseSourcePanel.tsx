@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowPathIcon, BookOpenIcon, CheckCircleIcon, SparklesIcon } from '@heroicons/react/24/solid';
+import { ArrowPathIcon, BookOpenIcon, CheckCircleIcon, PaperAirplaneIcon, SparklesIcon } from '@heroicons/react/24/solid';
 import { generateFlashcardContent, type LogEntry } from '../services/geminiService';
 import { generateListeningContent } from '../services/listeningService';
 import { getChapterGenerationContext, type ChapterContextResult, type DatabaseGenerationSkill } from '../services/chapterKnowledgeService';
-import { getProviderSettings, hasConfiguredTextProvider } from '../services/appSettingsService';
+import { getBrainLevel, getProviderSettings, hasConfiguredTextProvider, onAppSettingsChanged, setBrainLevel, type BrainLevel } from '../services/appSettingsService';
+import { startLibraryQuickAutoSend } from '../services/telegramAutomationService';
+import { buildDeterministicDigest, sliceDigestForSkill } from '../supabase/functions/_shared/exam-brain';
 import type { FlashcardContent } from '../types';
 
 const chapters = Array.from({ length: 60 }, (_, index) => index + 1);
@@ -16,20 +18,19 @@ const skills: { id: DatabaseGenerationSkill; label: string }[] = [
 ];
 
 function selectedContext(context: ChapterContextResult, includeTextbook: boolean, includeKnowledge: boolean) {
-  const lines = [
+  const digest = buildDeterministicDigest(
+    context.chapter.chapter_number,
+    context.chapter.title_ko,
+    includeTextbook ? context.textbookPages : [],
+    includeKnowledge ? context.items : [],
+  );
+  const sliced = sliceDigestForSkill(digest, context.skill);
+  return [
     `EPS-TOPIK Chapter ${context.chapter.chapter_number}: ${context.chapter.title_ko}`,
     `Requested skill: ${context.skill}`,
-    'Create one original practice item. Do not reproduce a long textbook passage verbatim.',
-  ];
-  if (includeTextbook) {
-    lines.push('--- OFFICIAL TEXTBOOK ---');
-    context.textbookPages.forEach((page) => lines.push(`[Page ${page.page_in_chapter} · ${page.section_type}]\n${page.content_text}`));
-  }
-  if (includeKnowledge) {
-    lines.push('--- VERIFIED KNOWLEDGE ---');
-    context.items.forEach((item, index) => lines.push(`${index + 1}. [${item.knowledge_type}] ${item.label_ko || item.canonical_key || ''} — ${item.content_ko || item.content_mm || ''}`));
-  }
-  return lines.join('\n');
+    'Create one original EPS-TOPIK UBT practice item using ONLY this compact chapter harness. Keep explanation_mm to 1 concise Myanmar sentence (<= 140 chars) for JSON/DB storage only.',
+    sliced,
+  ].join('\n\n');
 }
 
 export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
@@ -40,6 +41,8 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
   const [context, setContext] = useState<ChapterContextResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [sendingTelegram, setSendingTelegram] = useState(false);
+  const [brainLevel, setBrainLevelState] = useState<BrainLevel>(() => getBrainLevel());
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const generationRun = useRef(0);
@@ -58,6 +61,10 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
   }, [chapter, skill]);
 
   useEffect(() => { loadSource(); }, [loadSource]);
+
+  useEffect(() => onAppSettingsChanged(() => {
+    setBrainLevelState(getBrainLevel());
+  }), []);
 
   const addLog = (entry: LogEntry) => {
     setLogs((previous) => {
@@ -88,7 +95,7 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
       if (skill === 'listening') {
         result = await generateListeningContent(source, null, settings.geminiApiKey, settings.glmApiKey, settings.nvidiaModel, report);
       } else {
-        result = await generateFlashcardContent(source, skill, null, [], settings.geminiApiKey, settings.glmApiKey, settings.nvidiaModel, settings.cloudflareAccountId, settings.cloudflareApiToken, report);
+        result = await generateFlashcardContent(source, skill, null, [], settings.geminiApiKey, settings.glmApiKey, settings.nvidiaModel, settings.cloudflareAccountId, settings.cloudflareApiToken, report, brainLevel);
       }
       Object.assign(result as any, {
         source_mode: 'database',
@@ -114,6 +121,26 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
     setMessage('Generation cancelled. Your source choices were kept.');
   };
 
+  const quickAutoSend = async () => {
+    if (sendingTelegram || generating || (!includeTextbook && !includeKnowledge)) return;
+    setSendingTelegram(true);
+    setMessage('Sending Library Template question directly to Telegram...');
+    try {
+      await startLibraryQuickAutoSend({
+        chapter,
+        skill,
+        brainLevel,
+        includeTextbook,
+        includeKnowledge,
+      });
+      setMessage(`Auto-Send queued Chapter ${chapter} (${skills.find((s) => s.id === skill)?.label} · ${brainLevel.toUpperCase()}) using Original Library Template.`);
+    } catch (error: any) {
+      setMessage(error?.message || 'Telegram Auto-Send failed.');
+    } finally {
+      setSendingTelegram(false);
+    }
+  };
+
   return (
     <div className={embedded ? 'library-page-scroll-content p-3 pb-8 sm:p-6 sm:pb-10' : 'p-3 sm:p-6'} role="region" aria-label="Generator Input">
       <header className="mb-4">
@@ -136,10 +163,25 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
           <div>
             <div className="mb-1.5 text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">Skill</div>
             <div className="flex flex-wrap gap-2">
-              {skills.map((item) => <button key={item.id} type="button" onClick={() => setSkill(item.id)} className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold ${skill === item.id ? 'border-[#d89a86] bg-[#f8e5dc] text-[#8f4434]' : 'border-slate-200 bg-white text-slate-500'}`}>{item.label}</button>)}
+              {skills.map((item) => <button key={item.id} type="button" onClick={() => setSkill(item.id)} className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold ${skill === item.id ? 'border-[#277b62] bg-[#e3f1e7] text-[#1c604e]' : 'border-slate-200 bg-white text-slate-500'}`}>{item.label}</button>)}
             </div>
           </div>
           <button type="button" onClick={loadSource} disabled={loading || generating} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-3 text-xs font-extrabold disabled:opacity-40"><ArrowPathIcon className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh</button>
+        </div>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+          <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">Brain Level</span>
+          <div className="ink-brain-pill" role="group" aria-label="Library Brain Level">
+            {(['normal', 'medium', 'hard'] as const).map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                onClick={() => setBrainLevelState(setBrainLevel(lvl))}
+                className={`ink-brain-btn ${brainLevel === lvl ? 'is-active' : ''}`}
+              >
+                {lvl === 'normal' ? 'Normal' : lvl === 'medium' ? 'Medium' : 'Hard'}
+              </button>
+            ))}
+          </div>
         </div>
       </section>
 
@@ -148,19 +190,24 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
           { checked: includeTextbook, set: setIncludeTextbook, title: 'Official textbook', detail: context ? `${context.textbookPageCount} source pages available` : 'Complete chapter source text' },
           { checked: includeKnowledge, set: setIncludeKnowledge, title: 'Verified knowledge', detail: context ? `${context.knowledgeCount} reviewed knowledge items available` : 'Reviewed supplemental knowledge' },
         ].map((source) => (
-          <button key={source.title} type="button" onClick={() => source.set(!source.checked)} aria-pressed={source.checked} className={`flex items-start gap-3 rounded-2xl border p-4 text-left ${source.checked ? 'border-[#d89a86] bg-[#fff7f1]' : 'border-slate-200 bg-white opacity-65'}`}>
-            <CheckCircleIcon className={`mt-0.5 h-5 w-5 shrink-0 ${source.checked ? 'text-[#c8664a]' : 'text-slate-300'}`} />
+          <button key={source.title} type="button" onClick={() => source.set(!source.checked)} aria-pressed={source.checked} className={`flex items-start gap-3 rounded-2xl border p-4 text-left ${source.checked ? 'border-[#277b62] bg-[#e3f1e7]/50' : 'border-slate-200 bg-white opacity-65'}`}>
+            <CheckCircleIcon className={`mt-0.5 h-5 w-5 shrink-0 ${source.checked ? 'text-[#277b62]' : 'text-slate-300'}`} />
             <span><span className="block text-sm font-black text-slate-900">{source.title}</span><span className="mt-1 block text-xs font-semibold text-slate-500">{source.detail}</span></span>
           </button>
         ))}
       </section>
 
-      <button type="button" onClick={generating ? cancelGeneration : generate} disabled={loading || (!includeTextbook && !includeKnowledge)} className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-950 px-5 py-4 text-sm font-extrabold text-white disabled:bg-slate-300">
-        <SparklesIcon className="h-5 w-5" /> {generating ? 'Cancel generation' : `Generate ${skills.find((item) => item.id === skill)?.label}`}
-      </button>
+      <div className="mt-4 grid gap-2 sm:grid-cols-2">
+        <button type="button" onClick={generating ? cancelGeneration : generate} disabled={loading || sendingTelegram || (!includeTextbook && !includeKnowledge)} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#163b38] px-5 py-4 text-sm font-extrabold text-white disabled:bg-slate-300">
+          <SparklesIcon className="h-5 w-5" /> {generating ? 'Cancel generation' : `Generate ${skills.find((item) => item.id === skill)?.label}`}
+        </button>
+        <button type="button" onClick={() => void quickAutoSend()} disabled={loading || generating || sendingTelegram || (!includeTextbook && !includeKnowledge)} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#277b62] px-5 py-4 text-sm font-extrabold text-white disabled:bg-slate-300">
+          <PaperAirplaneIcon className="h-5 w-5" /> {sendingTelegram ? 'Auto-Sending…' : 'Auto-Send (Library Template)'}
+        </button>
+      </div>
 
-      {logs.length > 0 && <div className="mt-4 grid gap-2 sm:grid-cols-2">{logs.map((log) => <div key={log.step} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600"><span className="mr-2 text-[#c8664a]">{log.status === 'done' ? '✓' : '•'}</span>{log.step}<span className="ml-2 text-[10px] text-slate-400">{log.model}</span></div>)}</div>}
-      {message && <div className="mt-4 rounded-xl bg-rose-50 px-4 py-3 text-sm font-bold text-rose-700">{message}{message.toLowerCase().includes('login required') && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'account' }))} className="mt-3 block rounded-lg bg-white px-3 py-2 text-xs font-extrabold text-rose-700">Open Settings & Sign In</button>}</div>}
+      {logs.length > 0 && <div className="mt-4 grid gap-2 sm:grid-cols-2">{logs.map((log) => <div key={log.step} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600"><span className="mr-2 text-[#277b62]">{log.status === 'done' ? '✓' : '•'}</span>{log.step}<span className="ml-2 text-xs text-slate-400">{log.model}</span></div>)}</div>}
+      {message && <div className={`mt-4 rounded-xl px-4 py-3 text-sm font-bold ${/queued|sending/i.test(message) && !/fail|error|unable|required/i.test(message) ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>{message}{message.toLowerCase().includes('login required') && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'account' }))} className="mt-3 block rounded-lg bg-white px-3 py-2 text-xs font-extrabold text-rose-700">Open Settings & Sign In</button>}</div>}
       <p className="mt-4 text-center text-[11px] font-semibold text-slate-500">The generated question opens in Create for editing before card render, database save, or export.</p>
     </div>
   );

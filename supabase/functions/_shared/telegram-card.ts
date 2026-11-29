@@ -76,7 +76,13 @@ export function renderQuestionCardSvg(chapter: number, item: CardQuestion, seque
         ${textLines([String(index + 1)], 127, y + 86, 42, 50, '#fff', 700)}
         ${textLines(lines, 218, y + (lines.length === 1 ? 88 : 66), 39, 54, '#1e293b', 700)}`;
     }).join('')}
-    ${textLines(['EPS-TOPIK · Myanmar learners'], 78, height - 88, 24, 28, '#64748b')}
+    <rect x="77" y="${height - 122}" width="490" height="62" rx="18" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
+    <circle cx="114" cy="${height - 91}" r="18" fill="#2563eb"/>
+    ${textLines(['f'], 108, height - 82, 24, 28, '#fff', 700)}
+    ${textLines(['EPS မေးခွန်းဟောင်းများ'], 146, height - 82, 25, 28, '#1e293b', 700)}
+    <rect x="595" y="${height - 122}" width="526" height="62" rx="18" fill="#ffffff" stroke="#cbd5e1" stroke-width="3"/>
+    <circle cx="632" cy="${height - 91}" r="18" fill="#0ea5e9"/>
+    ${textLines(['@epstopikmyanmarubtexam'], 662, height - 82, 25, 28, '#1e293b', 700)}
   </svg>`;
 }
 

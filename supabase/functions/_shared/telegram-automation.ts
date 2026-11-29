@@ -3,6 +3,18 @@ import { normalizeStudioSettings, renderStudioPages, studioTextParts, type Studi
 import { isTelegramBotToken, normalizeTelegramDestination, telegramTokenHash, TelegramConnectionError } from './telegram-connection.ts';
 import { GEMINI_TEXT_MODELS, sanitizeProviderApiKey } from './gemini-models.ts';
 import {
+  STATIC_EXAM_SYSTEM_PREFIX,
+  buildAutoRepairPrompt,
+  buildDeterministicDigest,
+  buildUnifiedBatchPrompt,
+  computeSimpleSourceHash,
+  normalizeBrainLevel,
+  normalizedTemperatureFor,
+  sliceDigestForSkills,
+  validateExamQuestionCode,
+  type ChapterDigest,
+} from './exam-brain.ts';
+import {
   AI_PROVIDER_IDS,
   EXTRA_PROVIDER_IDS,
   PROVIDER_META,
@@ -147,7 +159,8 @@ export interface ScheduleRecord {
   post_interval_minutes: number;
   max_posts_per_run: number | null;
   days_of_week: number[];
-  difficulty: 'easy' | 'medium' | 'hard' | 'mixed';
+  difficulty: 'normal' | 'easy' | 'medium' | 'hard' | 'mixed';
+  card_style?: 'library' | 'studio';
   caption_style: 'mixed' | 'friendly' | 'exam' | 'challenge';
   output_mode: 'quiz' | 'template' | 'auto' | 'text';
   chapter_strategy: 'all' | 'sequential' | 'random';
@@ -227,7 +240,8 @@ export function normalizeScheduleInput(input: any, owner: { id: string; email: s
     post_interval_minutes: clampInt(input?.postIntervalMinutes, 0, 1440),
     max_posts_per_run: input?.maxPostsPerRun == null ? null : clampInt(input.maxPostsPerRun, 1, 10_000),
     days_of_week: days,
-    difficulty: ['easy', 'medium', 'hard', 'mixed'].includes(input?.difficulty) ? input.difficulty : 'mixed',
+    difficulty: ['normal', 'easy', 'medium', 'hard', 'mixed'].includes(input?.difficulty) ? input.difficulty : 'mixed',
+    card_style: input?.cardStyle === 'studio' ? 'studio' : 'library',
     caption_style: ['mixed', 'friendly', 'exam', 'challenge'].includes(input?.captionStyle) ? input.captionStyle : 'mixed',
     output_mode: outputMode,
     chapter_strategy: ['all', 'sequential', 'random'].includes(input?.chapterStrategy) ? input.chapterStrategy : 'sequential',
@@ -254,6 +268,7 @@ export function scheduleToClient(row: ScheduleRecord) {
     maxPostsPerRun: row.max_posts_per_run == null ? null : Number(row.max_posts_per_run),
     daysOfWeek: row.days_of_week || [],
     difficulty: row.difficulty,
+    cardStyle: row.card_style === 'studio' ? 'studio' : 'library',
     captionStyle: row.caption_style,
     outputMode: row.output_mode || 'quiz',
     chapterStrategy: row.chapter_strategy || 'sequential',
@@ -652,7 +667,78 @@ export async function chapterContext(
     parts.push(...itemRows.map((item: any) => `[${cleanText(item.knowledge_type)}] ${cleanText(item.label_ko)} — ${cleanText(item.content_ko || item.content_mm)} ${JSON.stringify(item.examples || []).slice(0, 800)}`));
   }
   const source = parts.join('\n\n').slice(0, 55_000);
-  return { chapter: chapterRow, source };
+  return { chapter: chapterRow, source, pageRows, itemRows };
+}
+
+async function getOrBuildCompactChapterDigest(
+  chapter: number,
+  options: { includeTextbook?: boolean; includeKnowledge?: boolean },
+): Promise<ChapterDigest> {
+  const ctx = await chapterContext(chapter, options);
+  const hashInput = JSON.stringify({
+    includeTextbook: options.includeTextbook !== false,
+    includeKnowledge: options.includeKnowledge !== false,
+    pages: ctx.pageRows.map((p: any) => [p.section_type, p.content_text]),
+    items: ctx.itemRows.map((i: any) => [i.knowledge_type, i.label_ko, i.content_ko, i.content_mm]),
+  });
+  const sourceHash = computeSimpleSourceHash(hashInput);
+
+  // Only consult global full-chapter cache when both default sources are included
+  const canUseSharedCache = options.includeTextbook !== false && options.includeKnowledge !== false;
+  if (canUseSharedCache) {
+    try {
+      const cached = await adminRest(`chapter_digests?select=source_hash,digest&chapter_number=eq.${chapter}&limit=1`);
+      const row = Array.isArray(cached) ? cached[0] : null;
+      if (row?.source_hash === sourceHash && row?.digest?.chapter === chapter) {
+        return row.digest as ChapterDigest;
+      }
+    } catch {
+      // Cache table unavailable or skipped; degrade gracefully to deterministic build
+    }
+  }
+
+  const digest = buildDeterministicDigest(
+    chapter,
+    cleanText(ctx.chapter?.title_ko || `Chapter ${chapter}`, 80),
+    ctx.pageRows,
+    ctx.itemRows,
+    sourceHash,
+  );
+
+  if (canUseSharedCache) {
+    const serialized = JSON.stringify(digest);
+    void adminRest('chapter_digests?on_conflict=chapter_number', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify({
+        chapter_number: chapter,
+        source_hash: sourceHash,
+        digest,
+        char_count: serialized.length,
+        updated_at: new Date().toISOString(),
+      }),
+    }).catch(() => null);
+  }
+
+  return digest;
+}
+
+async function loadRecentChapterMemory(chapter: number): Promise<string[]> {
+  try {
+    const rows = await adminRest(
+      `questions?select=question_text,content_payload&chapter_number=eq.${chapter}&order=created_at.desc&limit=20`,
+    );
+    if (!Array.isArray(rows)) return [];
+    return rows
+      .map((row: any) => {
+        const answer = cleanText(row?.content_payload?.correct_answer, 24);
+        const stem = cleanText(row?.question_text, 28);
+        return answer || stem;
+      })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 function planInstruction(plan: ChapterPlan) {
@@ -691,7 +777,7 @@ function extractGeminiText(payload: any) {
   return (payload?.candidates?.[0]?.content?.parts || []).map((part: any) => part?.text || '').join('').trim();
 }
 
-export async function callGeminiJson(prompt: string, apiKey: string, image?: Uint8Array, preferredModel?: string) {
+export async function callGeminiJson(prompt: string, apiKey: string, image?: Uint8Array, preferredModel?: string, temperature?: number) {
   const configured = cleanText(Deno.env.get('GEMINI_MODEL'), 120);
   const models = [...new Set([sanitizeModelId(preferredModel), configured, ...GEMINI_TEXT_MODELS].filter(Boolean))];
   let lastError = '';
@@ -706,7 +792,7 @@ export async function callGeminiJson(prompt: string, apiKey: string, image?: Uin
             { text: prompt },
             ...(image ? [{ inlineData: { mimeType: 'image/png', data: btoa(Array.from(image, (byte) => String.fromCharCode(byte)).join('')) } }] : []),
           ] }],
-          generationConfig: { temperature: image ? 0.1 : 0.45, responseMimeType: 'application/json' },
+          generationConfig: { temperature: image ? 0.1 : (temperature ?? 0.3), responseMimeType: 'application/json' },
         }),
       });
       const payload = await response.json().catch(() => ({}));
@@ -785,9 +871,11 @@ async function callSingleProviderJson(
   prompt: string,
   systemPrompt: string,
   image?: Uint8Array,
+  temperature?: number,
 ) {
+  const resolvedTemp = temperature ?? 0.25;
   if (target.provider === 'gemini') {
-    const raw = await callGeminiJson(prompt, target.apiKey, image, target.model);
+    const raw = await callGeminiJson(prompt, target.apiKey, image, target.model, resolvedTemp);
     return parseJson(raw);
   }
   if (target.provider === 'anthropic') {
@@ -802,6 +890,7 @@ async function callSingleProviderJson(
       body: JSON.stringify({
         model: target.model,
         max_tokens: 4096,
+        temperature: resolvedTemp,
         system: systemPrompt,
         messages: [{ role: 'user', content: prompt }],
       }),
@@ -818,7 +907,7 @@ async function callSingleProviderJson(
   }
   const body: Record<string, unknown> = {
     model: target.model,
-    temperature: 0.25,
+    temperature: resolvedTemp,
     max_tokens: 4096,
     messages: [
       { role: 'system', content: systemPrompt },
@@ -865,7 +954,9 @@ export function normalizeGeneratedQuestion(raw: any): GeneratedQuestion | null {
   if (!correctOption) return null;
   if (answerText && answerText !== options[correctOption - 1].text) return null;
   const questionText = cleanText(raw?.question_text ?? raw?.question, 1500);
-  if (!questionText || !cleanText(raw?.explanation_mm ?? raw?.explanation)) return null;
+  if (!questionText) return null;
+  const fallbackExpl = `အဖြေမှန်: ${correctOption}. ${options[correctOption - 1].text}`;
+  const explanationMm = cleanText(raw?.explanation_mm ?? raw?.explanation, 2500) || fallbackExpl;
   return {
     type: normalizedType,
     title: cleanText(raw?.title || `${normalizedType} practice`, 160),
@@ -874,7 +965,7 @@ export function normalizeGeneratedQuestion(raw: any): GeneratedQuestion | null {
     options,
     correct_option: correctOption,
     correct_answer: options[correctOption - 1].text,
-    explanation_mm: cleanText(raw?.explanation_mm ?? raw?.explanation, 2500),
+    explanation_mm: explanationMm,
     transcript_kr: cleanText(raw?.transcript_kr, 1000) || undefined,
     speaker_mode: raw?.speaker_mode === 'double' ? 'double' : raw?.speaker_mode === 'single' ? 'single' : undefined,
     vocabulary: (Array.isArray(raw?.vocabulary) ? raw.vocabulary : []).slice(0, 8).map((item: any) => ({ word: cleanText(item?.word, 80), meaning: cleanText(item?.meaning, 160) })).filter((item: any) => item.word),
@@ -894,16 +985,17 @@ export function validateStudioEditInput(raw: any) {
 
 export async function reviewEditedStudioQuestion(raw: any, chapter: number, config: AutomationConfiguration, schedule?: ScheduleRecord) {
   const normalized = validateStudioEditInput(raw);
-  const context = await chapterContext(chapter, {
+  const digest = await getOrBuildCompactChapterDigest(chapter, {
     includeTextbook: schedule?.include_textbook !== false,
     includeKnowledge: schedule?.include_knowledge !== false,
   });
-  const approved = await reviewQuestions([normalized], context.source, config);
+  const compactSource = sliceDigestForSkills(digest, [normalized.type]);
+  const approved = await reviewQuestions([normalized], compactSource, config);
   if (approved.length !== 1) throw new Error('AI QA rejected the edited question. Correct the answer, choices or explanation and try again.');
   return approved[0];
 }
 
-async function reviewQuestions(items: GeneratedQuestion[], source: string, config: AutomationConfiguration) {
+async function reviewQuestions(items: GeneratedQuestion[], compactSource: string, config: AutomationConfiguration) {
   const primary = selectProviderForRole(config, 'review');
   if (!primary) throw new Error('Configure an AI provider API key in Settings before reviewing questions.');
   const secondary = selectSecondReviewer(config, primary.provider);
@@ -914,8 +1006,10 @@ async function reviewQuestions(items: GeneratedQuestion[], source: string, confi
     const material = JSON.stringify(group.map((question, index) => ({ index, ...question })));
     const firstReport = await callSingleProviderJson(
       primary,
-      `Check every question against the chapter source. Check Korean and Myanmar spelling, single correct choice, distractor quality, and explanation. Return {"reviews":[{"index":0,"approved":true,"issues":[]}]} with one review for every index. If unsure, reject.\nSOURCE:\n${source}\nQUESTIONS:\n${material}`,
+      `Check every question against the compact chapter digest. Check Korean and Myanmar spelling, single correct choice, distractor quality, and concise explanation. Return {"reviews":[{"index":0,"approved":true,"issues":[]}]} with one review for every index. If unsure, reject.\nCOMPACT CHAPTER DIGEST:\n${compactSource}\nQUESTIONS:\n${material}`,
       qaSystem,
+      undefined,
+      0.1,
     );
     if (!Array.isArray(firstReport?.reviews) || firstReport.reviews.length !== group.length) {
       throw new Error(`${PROVIDER_META[primary.provider].label} review is incomplete; questions will not be published.`);
@@ -924,8 +1018,10 @@ async function reviewQuestions(items: GeneratedQuestion[], source: string, confi
     if (secondary) {
       finalReport = await callSingleProviderJson(
         secondary,
-        `You are the FINAL independent EPS-TOPIK QA reviewer. Verify the original source, Korean and Myanmar spelling, all four options, the answer and explanations. Check the first QA report; any unresolved issue must remain rejected. Return ONLY {"reviews":[{"index":0,"approved":true,"issues":[]}]} covering each index. Do not rewrite or silently fix questions.\nSOURCE:\n${source}\nQUESTIONS:\n${material}\nFIRST REPORT:\n${JSON.stringify(firstReport)}`,
+        `You are the FINAL independent EPS-TOPIK QA reviewer. Verify against the compact chapter digest, Korean and Myanmar spelling, all four options, and the single correct answer. Check the first QA report; any unresolved issue must remain rejected. Return ONLY {"reviews":[{"index":0,"approved":true,"issues":[]}]} covering each index.\nCOMPACT CHAPTER DIGEST:\n${compactSource}\nQUESTIONS:\n${material}\nFIRST REPORT:\n${JSON.stringify(firstReport)}`,
         qaSystem,
+        undefined,
+        0.1,
       );
       if (!Array.isArray(finalReport?.reviews) || finalReport.reviews.length !== group.length) {
         throw new Error(`${PROVIDER_META[secondary.provider].label} final review is incomplete; questions will not be published.`);
@@ -945,26 +1041,78 @@ async function reviewQuestions(items: GeneratedQuestion[], source: string, confi
 async function generateChapterQuestions(schedule: ScheduleRecord, plan: ChapterPlan, config: AutomationConfiguration) {
   const generator = selectProviderForRole(config, 'generate');
   if (!generator) throw new Error('Configure an AI provider API key in Settings before generating questions.');
-  const context = await chapterContext(plan.chapter, {
-    includeTextbook: schedule.include_textbook !== false,
-    includeKnowledge: schedule.include_knowledge !== false,
+  const [digest, recentMemory] = await Promise.all([
+    getOrBuildCompactChapterDigest(plan.chapter, {
+      includeTextbook: schedule.include_textbook !== false,
+      includeKnowledge: schedule.include_knowledge !== false,
+    }),
+    loadRecentChapterMemory(plan.chapter),
+  ]);
+  const requestedSkills: QuestionType[] = plan.mode === 'smart'
+    ? (plan.allowedTypes.length ? plan.allowedTypes : ['reading'])
+    : QUESTION_TYPES.filter((type) => Number(plan.counts[type] || 0) > 0);
+  const slicedContext = sliceDigestForSkills(digest, requestedSkills.length ? requestedSkills : ['reading'], recentMemory);
+  const level = normalizeBrainLevel(schedule.difficulty);
+  const prompt = buildUnifiedBatchPrompt({
+    chapter: plan.chapter,
+    difficulty: level,
+    planInstruction: planInstruction(plan),
+    slicedContext,
+    primarySkill: requestedSkills[0] || 'reading',
   });
-  const parsed = await callSingleProviderJson(
+  let parsed = await callSingleProviderJson(
     generator,
-    generationPrompt(schedule, plan, context.source),
-    'You are the MT EPS TOPIK server-side question writer. Return valid JSON only.',
+    prompt,
+    STATIC_EXAM_SYSTEM_PREFIX,
+    undefined,
+    normalizedTemperatureFor(level, false),
   );
-  const candidates = Array.isArray(parsed) ? parsed : parsed?.questions;
+  let candidates = Array.isArray(parsed) ? parsed : parsed?.questions;
   if (!Array.isArray(candidates)) throw new Error(`Chapter ${plan.chapter} returned no question array.`);
-  const normalized = candidates.map(normalizeGeneratedQuestion).filter((item: GeneratedQuestion | null): item is GeneratedQuestion => Boolean(item));
-  if (plan.mode === 'smart') return reviewQuestions(normalized.filter((item) => plan.allowedTypes.includes(item.type)).slice(0, plan.totalCount), context.source, config);
+
+  // Stage 1: Zero-token deterministic code validator + 1-shot auto-repair if all items fail
+  const validated: GeneratedQuestion[] = [];
+  const allIssues: string[] = [];
+  for (const candidate of candidates) {
+    const check = validateExamQuestionCode(candidate, recentMemory);
+    if (check.ok && check.normalized) {
+      const normalized = normalizeGeneratedQuestion(check.normalized);
+      if (normalized) validated.push(normalized);
+    } else {
+      allIssues.push(...check.issues);
+    }
+  }
+
+  if (!validated.length && allIssues.length) {
+    const repaired = await callSingleProviderJson(
+      generator,
+      buildAutoRepairPrompt(JSON.stringify({ questions: candidates }), [...new Set(allIssues)].slice(0, 6)),
+      STATIC_EXAM_SYSTEM_PREFIX,
+      undefined,
+      0.15,
+    );
+    const repairedList = Array.isArray(repaired) ? repaired : repaired?.questions;
+    if (Array.isArray(repairedList)) {
+      for (const candidate of repairedList) {
+        const check = validateExamQuestionCode(candidate, recentMemory);
+        if (check.ok && check.normalized) {
+          const normalized = normalizeGeneratedQuestion(check.normalized);
+          if (normalized) validated.push(normalized);
+        }
+      }
+    }
+  }
+
+  if (plan.mode === 'smart') {
+    return reviewQuestions(validated.filter((item) => plan.allowedTypes.includes(item.type)).slice(0, plan.totalCount), slicedContext, config);
+  }
   const used = emptyCounts();
-  const selected = normalized.filter((item) => {
+  const selected = validated.filter((item) => {
     if (used[item.type] >= plan.counts[item.type]) return false;
     used[item.type] += 1;
     return true;
   });
-  return reviewQuestions(selected, context.source, config);
+  return reviewQuestions(selected, slicedContext, config);
 }
 
 async function sha256(value: string) {
@@ -1242,7 +1390,8 @@ export async function prepareQuestionDelivery(schedule: ScheduleRecord, runId: s
   let audioPath: string | null = null;
   try {
     if (outputMode === 'template') {
-      if (schedule.studio_settings?.version !== 1) {
+      const useLibraryCardStyle = schedule.card_style !== 'studio' || schedule.studio_settings?.version !== 1;
+      if (useLibraryCardStyle) {
         if (item.type === 'listening') throw new Error('Listening requires audio; select the Telegram quiz design for this question.');
         const png = await renderQuestionCardPng(chapter, item, index);
         if (config.geminiKey?.length >= 20) {
@@ -1306,7 +1455,7 @@ async function publishQuestion(chapter: number, item: GeneratedQuestion, index: 
   if (outputMode === 'template') {
     const paths = mediaPaths.length ? mediaPaths : mediaPath?.endsWith('.png') ? [mediaPath] : [];
     if (!paths.length || paths.length > 10) throw new Error('The card album has not passed QA.');
-    const answer = `အဖြေမှန်: ${item.correct_option}. ${item.correct_answer}\n${item.explanation_mm}`;
+    const answer = `အဖြေမှန်: ${item.correct_option}. ${item.correct_answer}`;
     const captionWithAnswer = `${escapeHtml(caption)}\n\n<tg-spoiler>${escapeHtml(answer)}</tg-spoiler>`;
     const shortCaption = caption.length + answer.length + 2 <= 1000 ? captionWithAnswer : escapeHtml(caption);
     const form = new FormData();
