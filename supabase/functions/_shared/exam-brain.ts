@@ -40,31 +40,46 @@ export const STATIC_EXAM_SYSTEM_PREFIX = [
 
 export const BRAIN_LEVEL_RUBRIC: Record<BrainLevel, string> = {
   normal: [
-    'DIFFICULTY = NORMAL (Foundation Textbook Level):',
-    '- Use direct high-frequency vocabulary and grammar taught in the chapter.',
-    '- Keep sentences short, literal, and straightforward (1-3 clear clauses).',
-    '- Distractors should be cleanly distinguishable once the core word/grammar is known.',
+    'DIFFICULTY = NORMAL (Authentic EPS-TOPIK UBT Standard — TOPIK 2):',
+    '- Build a realistic 2-sentence EPS-TOPIK workplace/daily context (NOT trivial textbook fragment).',
+    '- Target high-frequency vocabulary, particles, or mid-sentence collocations; keep distractors plausible.',
   ].join('\n'),
   medium: [
-    'DIFFICULTY = MEDIUM (Official EPS-TOPIK UBT Standard):',
-    '- Follow standard UBT exam length and practical workplace/daily scenarios.',
-    '- Paraphrase the correct answer instead of copying passage phrasing verbatim.',
-    '- Use plausible same-form distractors (common learner confusions in particles, tense, or near-synonyms).',
+    'DIFFICULTY = MEDIUM (Upper EPS-TOPIK UBT / TOPIK Level 3):',
+    '- Use a 2-3 sentence passage OR 2-turn dialogue (가: ... / 나: ...) with practical reasoning.',
+    '- MANDATORY MID-SENTENCE CLOZE: Place -------- inside the sentence (connective endings like -는 바람에, -느라고, -도록, -기 위해, -는 대신에, or a context-deduced collocation/noun phrase).',
+    '- STRICTLY FORBID lazy sentence-final blanks (NEVER end the sentence with "... --------." or "... --------습니다.").',
+    '- Use 4 same-form plausible options where grammar/vocabulary nuance decides the single right answer.',
   ].join('\n'),
   hard: [
-    'DIFFICULTY = HARD (Challenging EPS-TOPIK UBT Tier):',
-    '- Test subtle inference, actor/time/quantity traps, conditional/causal nuance, or negative polarity (다른 것 / 아닌 것).',
-    '- Build workplace rules/notices/dialogues where all 4 choices share similar Korean register and length.',
-    '- Eliminate obvious elimination clues; make 3 distractors subtle semantic or factual near-misses.',
+    'DIFFICULTY = HARD (TOPIK Level 3-4 / UBT Reasoning Tier):',
+    '- Craft a 3-4 sentence nuanced workplace/social passage featuring contrast, condition, or exception (하지만, 다만, 반면에, 불구하고, -는 데 반해, -을 뿐만 아니라).',
+    '- For blank/grammar: MANDATORY mid-passage logical cloze after/before a contrast or causal pivot. STRICTLY FORBID sentence-final "... --------습니다." blanks.',
+    '- For reading: test implicit inference, exception/condition traps, or "다음 글의 내용과 다른 것은 무엇입니까?" where all 4 choices share the same register & length and only exact passage logic distinguishes the answer.',
+    '- All 4 choices MUST be grammatically valid Korean.',
   ].join('\n'),
 };
 
+export const EXAM_PATTERN_BLUEPRINTS: readonly string[] = [
+  'Mid-Clause Connective Cloze (-는 바람에 / -느라고 / -는 대신에 / -기 위해)',
+  'Two-Turn Workplace Dialogue Logic (가/나 exchange testing implicit intent)',
+  'Rule + Exception Contrast Twist (하지만 / 다만 / 반면에 separating rule from exception)',
+  'Near-Synonym Workplace Collocation (4 same-POS verbs/nouns distinguished strictly by context)',
+  'Cause-and-Effect Workplace Procedure (sequence + conditional precaution)',
+  'Indirect Inference Reading / Polarity Trap (다른 것 / 알맞지 않은 것 with paraphrased options)',
+];
+
+export function pickExamPatternBlueprint(skill: ExamSkill, level: BrainLevel, seed = 0): string {
+  const index = Math.abs(seed + skill.length * 7 + (level === 'hard' ? 2 : level === 'medium' ? 1 : 0)) % EXAM_PATTERN_BLUEPRINTS.length;
+  return EXAM_PATTERN_BLUEPRINTS[index];
+}
+
 export const GOLDEN_EXAMPLES: Record<ExamSkill, string> = {
-  vocab: '{"type":"vocab","title":"다음 단어와 비슷한 말은 무엇입니까?","question_text":"작업 시작 전에 안전모를 반드시 <u>착용하다</u>.","options":[{"id":1,"text":"쓰다"},{"id":2,"text":"벗다"},{"id":3,"text":"빌리다"},{"id":4,"text":"고치다"}],"correct_option":1,"correct_answer":"쓰다","explanation_mm":"착용하다 သည် ဝတ်ဆင်သည် (쓰다) နှင့် အဓိပ္ပာယ်တူသည်။"}',
-  grammar: '{"type":"grammar","title":"빈칸에 들어갈 알맞은 문법을 고르십시오.","question_text":"위험하니까 기계를 만지기 전에 전원을 --------.","options":[{"id":1,"text":"꺼야 합니다"},{"id":2,"text":"켜야 합니다"},{"id":3,"text":"꺼도 됩니다"},{"id":4,"text":"끄지 맙시다"}],"correct_option":1,"correct_answer":"꺼야 합니다","explanation_mm":"စက်မကိုင်မီ မီးပိတ်ရမည် (-아야/어야 합니다) ဟု ဖော်ပြသည်။"}',
-  blank: '{"type":"blank","title":"빈칸에 들어갈 가장 알맞은 것을 고르십시오.","question_text":"소음이 심한 작업장에서는 귀를 보호하기 위해 --------을/를 착용해야 합니다.","options":[{"id":1,"text":"귀마개"},{"id":2,"text":"보안경"},{"id":3,"text":"안전화"},{"id":4,"text":"안전모"}],"correct_option":1,"correct_answer":"귀마개","explanation_mm":"ဆူညံသံများသောနေရာတွင် နားအကာ (귀마개) တပ်ရသည်။"}',
-  reading: '{"type":"reading","title":"다음 글을 읽고 내용과 같은 것을 고르십시오.","passage":"기숙사에서는 밤 11시 이후에 큰 소리로 이야기하면 안 됩니다. 또한 방 안에서 음식을 요리하는 것도 금지되어 있습니다.","question_text":"기숙사 규칙으로 맞는 것은 무엇입니까?","options":[{"id":1,"text":"밤 11시 이후에는 조용히 해야 합니다."},{"id":2,"text":"방 안에서 간단한 요리를 할 수 있습니다."},{"id":3,"text":"아침에는 큰 소리로 이야기해야 합니다."},{"id":4,"text":"기숙사 규칙은 정해져 있지 않습니다."}],"correct_option":1,"correct_answer":"밤 11시 이후에는 조용히 해야 합니다.","explanation_mm":"ည ၁၁ နာရီနောက်ပိုင်း တိတ်ဆိတ်စွာနေရမည်ဟု စည်းကမ်းပါရှိသည်။"}',
-  listening: '{"type":"listening","title":"다음을 듣고 내용과 관계있는 것을 고르십시오.","question_text":"남자는 지금 무엇을 하려고 합니까?","transcript_kr":"Woman: 반장님, 이 상자를 어디로 옮길까요?\\nMan: 저기 지게차 옆에 조심히 내려놓으세요.","speaker_mode":"double","options":[{"id":1,"text":"상자를 내려놓으라고 지시한다."},{"id":2,"text":"지게차를 새로 수리한다."},{"id":3,"text":"상자를 집으로 가져간다."},{"id":4,"text":"반장님께 전화를 건다."}],"correct_option":1,"correct_answer":"상자를 내려놓으라고 지시한다.","explanation_mm":"အမျိုးသားက ပစ္စည်းပုံးကို ချထားရန် ညွှန်ကြားနေသည်။"}',
+  vocab: '{"type":"vocab","title":"다음 단어와 비슷한 말은 무엇입니까?","question_text":"소화기 안전핀을 먼저 <u>제거한</u> 후에 손잡이를 힘껏 누르십시오.","options":[{"id":1,"text":"뺀"},{"id":2,"text":"꽂은"},{"id":3,"text":"숨긴"},{"id":4,"text":"잠근"}],"correct_option":1,"correct_answer":"뺀","explanation_mm":"제거하다 (ဖယ်ရှားသည်) သည် 빼다 (ဆွဲထုတ်သည်) နှင့် အဓိပ္ပာယ်တူသည်။"}',
+  grammar: '{"type":"grammar","title":"빈칸에 들어갈 가장 알맞은 것을 고르십시오.","question_text":"어젯밤에 갑자기 비가 -------- 오늘 현장 공사는 잠시 연기하기로 했습니다.","options":[{"id":1,"text":"오는 바람에"},{"id":2,"text":"오는 대신에"},{"id":3,"text":"오기 때문에"},{"id":4,"text":"오지 않도록"}],"correct_option":1,"correct_answer":"오는 바람에","explanation_mm":"မမျှော်လင့်ဘဲ မိုးရွာသည့်အတွက်ကြောင့် (-는 바람에) အလုပ်ရွှေ့ဆိုင်းရသည်။"}',
+  blank: '{"type":"blank","title":"빈칸에 들어갈 가장 알맞은 것을 고르십시오.","question_text":"작업 중 기계에 이상이 생기면 직접 수리하지 말고 -------- 즉시 전원을 차단한 뒤 반장님께 보고해야 합니다.","options":[{"id":1,"text":"반드시"},{"id":2,"text":"방금"},{"id":3,"text":"아마"},{"id":4,"text":"거의"}],"correct_option":1,"correct_answer":"반드시","explanation_mm":"မတော်တဆမှုကာကွယ်ရန် ချက်ချင်းမီးပိတ်ပြီး မဖြစ်မနေ (반드시) သတင်းပို့ရမည်။"}',
+  reading: '{"type":"reading","title":"다음 글을 읽고 내용과 다른 것을 고르십시오.","passage":"우리 공장에서는 야간 근무를 하는 직원들에게만 저녁 식사를 무료로 제공합니다. 다만 주간 근무자라도 사전에 연장 근무를 신청한 경우에는 식권을 받을 수 있습니다.","question_text":"이 글의 내용과 다른 것은 무엇입니까?","options":[{"id":1,"text":"모든 주간 근무자는 조건 없이 무료 식사를 받는다."},{"id":2,"text":"야간 근무 직원은 무료로 저녁을 먹을 수 있다."},{"id":3,"text":"주간 근무자도 연장 근무를 신청하면 식권을 받는다."},{"id":4,"text":"연장 근무 식권을 받으려면 미리 신청해야 한다."}],"correct_option":1,"correct_answer":"모든 주간 근무자는 조건 없이 무료 식사를 받는다.","explanation_mm":"နေ့ဆိုင်းသမားများသည် အချိန်ပိုကြိုတင်လျှောက်မှသာ ထမင်းလက်မှတ်ရသည်။"}',
+  listening: '{"type":"listening","title":"다음을 듣고 내용과 관계있는 것을 고르십시오.","question_text":"남자는 왜 여자의 제안을 거절했습니까?","transcript_kr":"Woman: 반장님, 이 자재를 오늘 오후에 바로 옮길까요?\\nMan: 아직 바닥 페인트가 마르지 않았으니까 내일 아침에 옮기는 게 좋겠어요.","speaker_mode":"double","options":[{"id":1,"text":"바닥 페인트가 아직 마르지 않았기 때문이다."},{"id":2,"text":"오후에 자재가 도착하지 않았기 때문이다."},{"id":3,"text":"내일 아침에 공장이 쉬기 때문이다."},{"id":4,"text":"다른 작업장에 먼저 가야 하기 때문이다."}],"correct_option":1,"correct_answer":"바닥 페인트가 아직 마르지 않았기 때문이다.","explanation_mm":"ကြမ်းခင်းဆေးမခြောက်သေးသောကြောင့် မနက်ဖြန်မှ ရွှေ့ရန် ပြောခြင်းဖြစ်သည်။"}',
 };
 
 export function computeSimpleSourceHash(text: string): string {
@@ -243,9 +258,12 @@ export function buildUnifiedBatchPrompt(params: {
 }): string {
   const level = normalizeBrainLevel(params.difficulty);
   const sampleSkill = params.primarySkill || 'reading';
+  const blueprint = pickExamPatternBlueprint(sampleSkill, level, params.chapter);
   return `${STATIC_EXAM_SYSTEM_PREFIX}
 
 ${BRAIN_LEVEL_RUBRIC[level]}
+
+PATTERN FOCUS: ${blueprint}
 
 TASK FOR CHAPTER ${params.chapter}:
 ${params.planInstruction}
@@ -255,7 +273,7 @@ FORMAT RULES:
 - type must be one of vocab, grammar, blank, reading, listening.
 - Exactly 4 distinct Korean choices in options: [{"id":1,"text":"..."},...,{"id":4,"text":"..."}].
 - correct_option is integer 1..4 and correct_answer equals that choice text.
-- For blank, question_text or passage MUST contain "--------".
+- For blank, question_text or passage MUST contain "--------" INSIDE the sentence (never at "... --------습니다.").
 - For reading, include passage.
 - For listening, include transcript_kr and speaker_mode ("single" or "double" with Man:/Woman: turns).
 - Length limits: question_text <= 220 chars, each option <= 90 chars, passage/transcript <= 650 chars.
@@ -277,9 +295,12 @@ export function buildUnifiedSinglePrompt(params: {
   formatSpec: string;
 }): string {
   const level = normalizeBrainLevel(params.difficulty);
+  const blueprint = pickExamPatternBlueprint(params.skill, level, params.contextText.length);
   return `${STATIC_EXAM_SYSTEM_PREFIX}
 
 ${BRAIN_LEVEL_RUBRIC[level]}
+
+PATTERN FOCUS: ${blueprint}
 
 ${params.cardFitContract}
 
@@ -302,6 +323,7 @@ function normalizeChoiceText(value: unknown): string {
 export function validateExamQuestionCode(
   raw: any,
   recentFingerprints?: string[],
+  level?: unknown,
 ): { ok: boolean; normalized?: any; issues: string[] } {
   const issues: string[] = [];
   if (!raw || typeof raw !== 'object') return { ok: false, issues: ['Question object is missing.'] };
@@ -328,6 +350,7 @@ export function validateExamQuestionCode(
     issues.push('Options contain duplicates.');
   }
 
+  const resolvedLevel = level ? normalizeBrainLevel(level) : undefined;
   let questionText = cleanLine(raw.question_text ?? raw.question, 500);
   if (type === 'blank') {
     if (questionText.includes('____') && !questionText.includes('--------')) {
@@ -335,6 +358,12 @@ export function validateExamQuestionCode(
     }
     const hasBlank = questionText.includes('--------') || String(raw.passage || '').includes('--------') || String(raw.passage || '').includes('____');
     if (!hasBlank) issues.push('Blank question must include "--------".');
+  }
+  if ((type === 'blank' || type === 'grammar') && (resolvedLevel === 'medium' || resolvedLevel === 'hard')) {
+    const lazySentenceFinalBlank = /--------\s*(?:습니다|ㅂ니다|합니다|입니다|어요|아요|해요|다)?\s*[.?!]?\s*$/;
+    if (lazySentenceFinalBlank.test(questionText)) {
+      issues.push('Blank must be placed mid-sentence (clause connector, collocation, or contextual phrase), not at the sentence-final ending.');
+    }
   }
   if (!questionText) issues.push('question_text is required.');
   if (questionText.length > 220) issues.push(`question_text too long (${questionText.length}/220).`);

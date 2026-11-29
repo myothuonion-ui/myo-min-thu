@@ -1074,7 +1074,7 @@ async function generateChapterQuestions(schedule: ScheduleRecord, plan: ChapterP
   const validated: GeneratedQuestion[] = [];
   const allIssues: string[] = [];
   for (const candidate of candidates) {
-    const check = validateExamQuestionCode(candidate, recentMemory);
+    const check = validateExamQuestionCode(candidate, recentMemory, level);
     if (check.ok && check.normalized) {
       const normalized = normalizeGeneratedQuestion(check.normalized);
       if (normalized) validated.push(normalized);
@@ -1094,7 +1094,7 @@ async function generateChapterQuestions(schedule: ScheduleRecord, plan: ChapterP
     const repairedList = Array.isArray(repaired) ? repaired : repaired?.questions;
     if (Array.isArray(repairedList)) {
       for (const candidate of repairedList) {
-        const check = validateExamQuestionCode(candidate, recentMemory);
+        const check = validateExamQuestionCode(candidate, recentMemory, level);
         if (check.ok && check.normalized) {
           const normalized = normalizeGeneratedQuestion(check.normalized);
           if (normalized) validated.push(normalized);

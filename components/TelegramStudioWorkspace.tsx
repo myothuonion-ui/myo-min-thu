@@ -3,6 +3,7 @@ import { getTelegramAutomationDashboard, getSavedTelegramBotToken, saveStudioCon
 import { TYPE_NAMES, normalizeStudioSettings } from '../supabase/functions/_shared/studio-layout';
 import { TelegramAutomationPanel } from './TelegramAutomationPanel';
 import { StudioCardPreview, TelegramStudioCardEditor } from './TelegramStudioCardEditor';
+import { StudioSelect } from './StudioSelect';
 
 type Post = TelegramAutomationDashboard['queuedPosts'][number];
 const defaultControls = { paused: false, dailyLimit: 5, timezone: 'Asia/Seoul' };
@@ -66,7 +67,7 @@ export const TelegramStudioWorkspace: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-sm font-bold">{controls.paused?'Studio is paused':'Daily publishing controls'}</h2><p className="mt-1 text-xs leading-6 text-slate-500">One question counts once, including an album. The daily limit covers all your plans.</p></div><button type="button" className={controls.paused?'studio-primary':'studio-secondary'} disabled={Boolean(busy)} onClick={()=>void saveControls(!controls.paused)}>{controls.paused?'Resume Studio':'Pause Studio'}</button></div>
       <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
         <label className="studio-field">Daily question limit<input aria-label="Daily question limit" className="studio-input" inputMode="numeric" value={limitText} onChange={(e)=>{setLimitText(e.target.value.replace(/\D/g,''));setControlsDirty(true);}} /></label>
-        <label className="studio-field">Daily limit timezone<select aria-label="Daily limit timezone" className="studio-input" value={controls.timezone} onChange={(e)=>{setControls({...controls,timezone:e.target.value});setControlsDirty(true);setStartAt(localStudioTime(new Date(Date.now()+10*60_000),e.target.value));}}><option value="Asia/Seoul">Korea · Seoul</option><option value="Asia/Yangon">Myanmar · Yangon</option><option value="UTC">UTC</option></select></label>
+        <div className="studio-field"><span>Daily limit timezone</span><StudioSelect ariaLabel="Daily limit timezone" value={controls.timezone} onChange={(val)=>{setControls({...controls,timezone:val});setControlsDirty(true);setStartAt(localStudioTime(new Date(Date.now()+10*60_000),val));}} options={[{value:'Asia/Seoul',label:'Korea · Seoul'},{value:'Asia/Yangon',label:'Myanmar · Yangon'},{value:'UTC',label:'UTC'}]} /></div>
         <button type="button" className="studio-secondary self-end" disabled={Boolean(busy)||!controlsDirty} onClick={()=>void saveControls()}>Save controls</button>
       </div>
     </section>
@@ -75,7 +76,7 @@ export const TelegramStudioWorkspace: React.FC = () => {
     <section hidden={tab!=='channel'} className="studio-panel"><TelegramAutomationPanel section="connection" /></section>
     {(tab==='queue'||tab==='preview') && <section className="space-y-4">
       <div className="studio-panel"><h2 className="text-base font-bold">{tab==='preview'?'Review before publishing':'Publication queue'}</h2><p className="mt-1 text-xs leading-6 text-slate-500">{tab==='preview'?'Generated previews stay here until you choose Publish. Edit any unsent card and recheck it.':'Late posts are held after 15 minutes. Resume by reviewing the run and choosing a new future time.'}</p>
-        <label className="studio-field mt-4">Run<select aria-label="Studio run" value={runId} onChange={(e)=>setRunId(e.target.value)} className="studio-input"><option value="" disabled>No pending runs</option>{eligibleRuns.map((run)=><option key={run.id} value={run.id}>{data?.schedules.find((s)=>s.id===run.scheduleId)?.name || 'Plan'} · {run.trigger==='preview'?'Preview':'Scheduled'} · {run.generatedCount}/{run.requestedCount} generated</option>)}</select></label>
+        <div className="studio-field mt-4"><span>Run</span><StudioSelect ariaLabel="Studio run" value={runId} onChange={(val)=>setRunId(val)} options={[{value:'',label:'No pending runs',disabled:true},...eligibleRuns.map((run)=>({value:run.id,label:`${data?.schedules.find((s)=>s.id===run.scheduleId)?.name || 'Plan'} · ${run.trigger==='preview'?'Preview':'Scheduled'} · ${run.generatedCount}/${run.requestedCount} generated`}))]} /></div>
         {selectedRun && <p className="mt-2 text-xs text-slate-500">{selectedRun.status} · {selectedRun.publishedCount} sent · {selectedRun.duplicateCount} duplicates skipped{selectedRun.error?` · ${selectedRun.error}`:''}</p>}
       </div>
       {visible.length===0 && <div className="studio-empty">{selectedRun?.status==='running'?'Generating and checking questions. This view refreshes automatically.':'No posts here yet. Save a plan and choose Generate preview.'}</div>}

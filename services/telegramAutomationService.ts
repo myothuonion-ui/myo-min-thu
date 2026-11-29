@@ -297,7 +297,74 @@ export async function getTelegramChapterSources(): Promise<TelegramChapterSource
   return Array.isArray(data?.chapters) ? data.chapters : [];
 }
 export async function startGeneratorAutoSend(payload: { id?: string; schedule?: TelegramSchedule }): Promise<{ run: TelegramScheduleRun; schedule?: TelegramSchedule }> {
-  return callAutomation<{ run: TelegramScheduleRun; schedule?: TelegramSchedule }>('POST', { action: 'auto_send_now', ...payload });
+  try {
+    return await callAutomation<{ run: TelegramScheduleRun; schedule?: TelegramSchedule }>('POST', { action: 'auto_send_now', ...payload });
+  } catch (error: any) {
+    // Fallback for cloud Edge Functions that do not yet expose auto_send_now:
+    // save the 0-minute schedule (normalizing difficulty if needed) and trigger run_now.
+    if (!/unknown action/i.test(String(error?.message || '')) || !payload.schedule) {
+      throw error;
+    }
+    const compatDifficulty = payload.schedule.difficulty === 'normal' ? 'easy' : payload.schedule.difficulty;
+    const saved = await saveTelegramSchedule({
+      ...payload.schedule,
+      enabled: false,
+      difficulty: compatDifficulty,
+      postIntervalMinutes: 0,
+    });
+    if (!saved?.id) throw error;
+    const run = await runTelegramScheduleNow(saved.id);
+    return { run, schedule: saved };
+  }
+}
+
+export async function startLibraryRangeAutoSend(params: {
+  fromChapter: number;
+  toChapter: number;
+  counts: TelegramQuestionCounts;
+  brainLevel: 'normal' | 'medium' | 'hard';
+  includeTextbook: boolean;
+  includeKnowledge: boolean;
+}): Promise<{ run: TelegramScheduleRun; schedule?: TelegramSchedule }> {
+  const start = Math.max(1, Math.min(60, Math.min(params.fromChapter, params.toChapter)));
+  const end = Math.max(1, Math.min(60, Math.max(params.fromChapter, params.toChapter)));
+  const normalizedCounts: TelegramQuestionCounts = {
+    vocab: Math.max(0, Math.round(params.counts.vocab || 0)),
+    grammar: Math.max(0, Math.round(params.counts.grammar || 0)),
+    blank: Math.max(0, Math.round(params.counts.blank || 0)),
+    reading: Math.max(0, Math.round(params.counts.reading || 0)),
+    listening: Math.max(0, Math.round(params.counts.listening || 0)),
+  };
+  const perChapter = TELEGRAM_QUESTION_TYPES.reduce((sum, type) => sum + normalizedCounts[type], 0);
+  if (perChapter < 1) throw new Error('Select at least 1 question per chapter.');
+  const allowedTypes = TELEGRAM_QUESTION_TYPES.filter((type) => normalizedCounts[type] > 0);
+  const chapterPlans: TelegramChapterPlan[] = [];
+  for (let ch = start; ch <= end; ch += 1) {
+    chapterPlans.push({
+      chapter: ch,
+      mode: 'fixed',
+      counts: { ...normalizedCounts },
+      totalCount: perChapter,
+      allowedTypes,
+    });
+  }
+  const hasListening = normalizedCounts.listening > 0;
+  const schedule: TelegramSchedule = {
+    ...createDefaultTelegramSchedule(),
+    name: start === end
+      ? `Library Auto-Send · Ch ${start}`
+      : `Library Auto-Send · Ch ${start}–${end}`,
+    includeTextbook: params.includeTextbook,
+    includeKnowledge: params.includeKnowledge,
+    postIntervalMinutes: 0,
+    difficulty: params.brainLevel,
+    cardStyle: 'library',
+    outputMode: hasListening ? 'auto' : 'template',
+    chapterStrategy: 'all',
+    chaptersPerRun: chapterPlans.length,
+    chapterPlans,
+  };
+  return startGeneratorAutoSend({ schedule });
 }
 
 export async function startLibraryQuickAutoSend(params: {

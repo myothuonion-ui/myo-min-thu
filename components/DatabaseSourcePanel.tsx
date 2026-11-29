@@ -4,7 +4,8 @@ import { generateFlashcardContent, type LogEntry } from '../services/geminiServi
 import { generateListeningContent } from '../services/listeningService';
 import { getChapterGenerationContext, type ChapterContextResult, type DatabaseGenerationSkill } from '../services/chapterKnowledgeService';
 import { getBrainLevel, getProviderSettings, hasConfiguredTextProvider, onAppSettingsChanged, setBrainLevel, type BrainLevel } from '../services/appSettingsService';
-import { startLibraryQuickAutoSend } from '../services/telegramAutomationService';
+import { startLibraryQuickAutoSend, startLibraryRangeAutoSend, type TelegramQuestionCounts, type TelegramQuestionType } from '../services/telegramAutomationService';
+import { StudioSelect } from './StudioSelect';
 import { buildDeterministicDigest, sliceDigestForSkill } from '../supabase/functions/_shared/exam-brain';
 import type { FlashcardContent } from '../types';
 
@@ -42,6 +43,16 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [sendingTelegram, setSendingTelegram] = useState(false);
+  const [libraryMode, setLibraryMode] = useState<'single' | 'range'>('single');
+  const [rangeFrom, setRangeFrom] = useState(1);
+  const [rangeTo, setRangeTo] = useState(3);
+  const [rangeCounts, setRangeCounts] = useState<TelegramQuestionCounts>({
+    reading: 2,
+    blank: 2,
+    vocab: 1,
+    grammar: 0,
+    listening: 0,
+  });
   const [brainLevel, setBrainLevelState] = useState<BrainLevel>(() => getBrainLevel());
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [message, setMessage] = useState<string | null>(null);
@@ -141,49 +152,172 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
     }
   };
 
+  const adjustRangeCount = (key: TelegramQuestionType, delta: number) => {
+    setRangeCounts((prev) => ({ ...prev, [key]: Math.max(0, Math.min(20, (prev[key] || 0) + delta)) }));
+  };
+
+  const rangeChapterStart = Math.min(rangeFrom, rangeTo);
+  const rangeChapterEnd = Math.max(rangeFrom, rangeTo);
+  const rangeChapterCount = rangeChapterEnd - rangeChapterStart + 1;
+  const rangePerChapter = (Object.values(rangeCounts) as number[]).reduce((sum, n) => sum + n, 0);
+  const rangeTotalQuestions = rangeChapterCount * rangePerChapter;
+
+  const sendLibraryRange = async () => {
+    if (sendingTelegram || generating || rangeTotalQuestions < 1 || (!includeTextbook && !includeKnowledge)) return;
+    setSendingTelegram(true);
+    setMessage(`Starting Library Range Auto-Send (${rangeTotalQuestions} Q · Ch ${rangeChapterStart}–${rangeChapterEnd})…`);
+    try {
+      const result = await startLibraryRangeAutoSend({
+        fromChapter: rangeChapterStart,
+        toChapter: rangeChapterEnd,
+        counts: rangeCounts,
+        brainLevel,
+        includeTextbook,
+        includeKnowledge,
+      });
+      setMessage(`Auto-Send queued (${result.run.requestedCount || rangeTotalQuestions} Q · Ch ${rangeChapterStart}–${rangeChapterEnd} · ${brainLevel.toUpperCase()} · Original Library Poster).`);
+    } catch (error: any) {
+      setMessage(error?.message || 'Library Range Auto-Send failed.');
+    } finally {
+      setSendingTelegram(false);
+    }
+  };
+
+  const chapterOptions = chapters.map((number) => ({ value: String(number), label: `Chapter ${number}` }));
+
   return (
     <div className={embedded ? 'library-page-scroll-content p-3 pb-8 sm:p-6 sm:pb-10' : 'p-3 sm:p-6'} role="region" aria-label="Generator Input">
       <header className="mb-4">
-        <div className="flex items-center gap-2 text-xl font-black text-slate-950"><BookOpenIcon className="h-6 w-6 text-[#c8664a]" /> Generator Input</div>
-        <p className="mt-1 text-xs font-semibold text-slate-500">Generate a new editable question from official textbook text, verified knowledge, or both.</p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2 text-xl font-black text-slate-950"><BookOpenIcon className="h-6 w-6 text-[#c8664a]" /> Generator Input</div>
+            <p className="mt-1 text-xs font-semibold text-slate-500">Generate a new editable question from official textbook text, verified knowledge, or both.</p>
+          </div>
+          <div className="ink-brain-pill" role="tablist" aria-label="Library mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={libraryMode === 'single'}
+              onClick={() => setLibraryMode('single')}
+              className={`ink-brain-btn ${libraryMode === 'single' ? 'is-active' : ''}`}
+            >
+              Single Generate
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={libraryMode === 'range'}
+              onClick={() => setLibraryMode('range')}
+              className={`ink-brain-btn ${libraryMode === 'range' ? 'is-active' : ''}`}
+            >
+              Range Auto-Send
+            </button>
+          </div>
+        </div>
       </header>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="grid min-w-0 gap-4 lg:grid-cols-[220px_1fr_auto] lg:items-end">
-          <div className="min-w-0">
-            <label className="mb-1.5 block text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">Chapter 1–60</label>
-            <div className="grid grid-cols-[40px_minmax(0,1fr)_40px] gap-2">
-              <button type="button" onClick={() => setChapter((value) => Math.max(1, value - 1))} disabled={chapter === 1} className="rounded-xl border border-slate-200 font-black disabled:opacity-30">‹</button>
-              <select value={chapter} onChange={(event) => setChapter(Number(event.target.value))} className="min-w-0 rounded-xl border border-slate-200 px-3 py-3 text-sm font-extrabold">
-                {chapters.map((number) => <option key={number} value={number}>Chapter {number}</option>)}
-              </select>
-              <button type="button" onClick={() => setChapter((value) => Math.min(60, value + 1))} disabled={chapter === 60} className="rounded-xl border border-slate-200 font-black disabled:opacity-30">›</button>
+      {libraryMode === 'single' ? (
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="grid min-w-0 gap-4 lg:grid-cols-[220px_1fr_auto] lg:items-end">
+            <div className="min-w-0">
+              <label className="mb-1.5 block text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">Chapter 1–60</label>
+              <div className="grid grid-cols-[40px_minmax(0,1fr)_40px] gap-2">
+                <button type="button" onClick={() => setChapter((value) => Math.max(1, value - 1))} disabled={chapter === 1} className="rounded-xl border border-slate-200 font-black disabled:opacity-30">‹</button>
+                <StudioSelect
+                  ariaLabel="Chapter 1–60"
+                  value={String(chapter)}
+                  onChange={(val) => setChapter(Number(val))}
+                  options={chapterOptions}
+                />
+                <button type="button" onClick={() => setChapter((value) => Math.min(60, value + 1))} disabled={chapter === 60} className="rounded-xl border border-slate-200 font-black disabled:opacity-30">›</button>
+              </div>
+            </div>
+            <div>
+              <div className="mb-1.5 text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">Skill</div>
+              <div className="flex flex-wrap gap-2">
+                {skills.map((item) => <button key={item.id} type="button" onClick={() => setSkill(item.id)} className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold ${skill === item.id ? 'border-[#277b62] bg-[#e3f1e7] text-[#1c604e]' : 'border-slate-200 bg-white text-slate-500'}`}>{item.label}</button>)}
+              </div>
+            </div>
+            <button type="button" onClick={loadSource} disabled={loading || generating} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-3 text-xs font-extrabold disabled:opacity-40"><ArrowPathIcon className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh</button>
+          </div>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+            <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">Brain Level</span>
+            <div className="ink-brain-pill" role="group" aria-label="Library Brain Level">
+              {(['normal', 'medium', 'hard'] as const).map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => setBrainLevelState(setBrainLevel(lvl))}
+                  className={`ink-brain-btn ${brainLevel === lvl ? 'is-active' : ''}`}
+                >
+                  {lvl === 'normal' ? 'Normal' : lvl === 'medium' ? 'Medium' : 'Hard'}
+                </button>
+              ))}
             </div>
           </div>
+        </section>
+      ) : (
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <span className="mb-1.5 block text-xs font-extrabold uppercase tracking-wide text-slate-500">From chapter</span>
+              <StudioSelect
+                ariaLabel="From chapter"
+                value={String(rangeFrom)}
+                onChange={(val) => setRangeFrom(Number(val))}
+                options={chapterOptions}
+              />
+            </div>
+            <div>
+              <span className="mb-1.5 block text-xs font-extrabold uppercase tracking-wide text-slate-500">To chapter</span>
+              <StudioSelect
+                ariaLabel="To chapter"
+                value={String(rangeTo)}
+                onChange={(val) => setRangeTo(Number(val))}
+                options={chapterOptions}
+              />
+            </div>
+          </div>
+
           <div>
-            <div className="mb-1.5 text-[11px] font-black uppercase tracking-[0.14em] text-slate-500">Skill</div>
-            <div className="flex flex-wrap gap-2">
-              {skills.map((item) => <button key={item.id} type="button" onClick={() => setSkill(item.id)} className={`rounded-xl border px-3 py-2.5 text-xs font-extrabold ${skill === item.id ? 'border-[#277b62] bg-[#e3f1e7] text-[#1c604e]' : 'border-slate-200 bg-white text-slate-500'}`}>{item.label}</button>)}
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">Questions per chapter</span>
+              <span className="rounded-full bg-[#e3f1e7] px-2.5 py-0.5 text-xs font-extrabold text-[#1c604e]">{rangePerChapter} Q/ch</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              {skills.map((item) => {
+                const count = rangeCounts[item.id] || 0;
+                return (
+                  <div key={item.id} className="flex items-center justify-between rounded-xl border border-slate-200 bg-[#f5f7f3] px-2.5 py-2">
+                    <span className="text-xs font-bold text-slate-800">{item.label}</span>
+                    <div className="flex items-center gap-1.5">
+                      <button type="button" onClick={() => adjustRangeCount(item.id, -1)} className="flex h-6 w-6 items-center justify-center rounded-lg border border-slate-200 bg-white text-xs font-black text-slate-700">-</button>
+                      <span className="w-4 text-center text-xs font-black text-slate-900">{count}</span>
+                      <button type="button" onClick={() => adjustRangeCount(item.id, 1)} className="flex h-6 w-6 items-center justify-center rounded-lg border border-slate-200 bg-white text-xs font-black text-slate-700">+</button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
-          <button type="button" onClick={loadSource} disabled={loading || generating} className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-3 text-xs font-extrabold disabled:opacity-40"><ArrowPathIcon className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Refresh</button>
-        </div>
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-          <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">Brain Level</span>
-          <div className="ink-brain-pill" role="group" aria-label="Library Brain Level">
-            {(['normal', 'medium', 'hard'] as const).map((lvl) => (
-              <button
-                key={lvl}
-                type="button"
-                onClick={() => setBrainLevelState(setBrainLevel(lvl))}
-                className={`ink-brain-btn ${brainLevel === lvl ? 'is-active' : ''}`}
-              >
-                {lvl === 'normal' ? 'Normal' : lvl === 'medium' ? 'Medium' : 'Hard'}
-              </button>
-            ))}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+            <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">Brain Level</span>
+            <div className="ink-brain-pill" role="group" aria-label="Range Brain Level">
+              {(['normal', 'medium', 'hard'] as const).map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => setBrainLevelState(setBrainLevel(lvl))}
+                  className={`ink-brain-btn ${brainLevel === lvl ? 'is-active' : ''}`}
+                >
+                  {lvl === 'normal' ? 'Normal' : lvl === 'medium' ? 'Medium' : 'Hard'}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       <section className="mt-4 grid gap-3 sm:grid-cols-2">
         {[
@@ -197,14 +331,32 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
         ))}
       </section>
 
-      <div className="mt-4 grid gap-2 sm:grid-cols-2">
-        <button type="button" onClick={generating ? cancelGeneration : generate} disabled={loading || sendingTelegram || (!includeTextbook && !includeKnowledge)} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#163b38] px-5 py-4 text-sm font-extrabold text-white disabled:bg-slate-300">
-          <SparklesIcon className="h-5 w-5" /> {generating ? 'Cancel generation' : `Generate ${skills.find((item) => item.id === skill)?.label}`}
-        </button>
-        <button type="button" onClick={() => void quickAutoSend()} disabled={loading || generating || sendingTelegram || (!includeTextbook && !includeKnowledge)} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#277b62] px-5 py-4 text-sm font-extrabold text-white disabled:bg-slate-300">
-          <PaperAirplaneIcon className="h-5 w-5" /> {sendingTelegram ? 'Auto-Sending…' : 'Auto-Send (Library Template)'}
-        </button>
-      </div>
+      {libraryMode === 'single' ? (
+        <div className="mt-4 grid gap-2 sm:grid-cols-2">
+          <button type="button" onClick={generating ? cancelGeneration : generate} disabled={loading || sendingTelegram || (!includeTextbook && !includeKnowledge)} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#163b38] px-5 py-4 text-sm font-extrabold text-white disabled:bg-slate-300">
+            <SparklesIcon className="h-5 w-5" /> {generating ? 'Cancel generation' : `Generate ${skills.find((item) => item.id === skill)?.label}`}
+          </button>
+          <button type="button" onClick={() => void quickAutoSend()} disabled={loading || generating || sendingTelegram || (!includeTextbook && !includeKnowledge)} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#277b62] px-5 py-4 text-sm font-extrabold text-white disabled:bg-slate-300">
+            <PaperAirplaneIcon className="h-5 w-5" /> {sendingTelegram ? 'Auto-Sending…' : 'Auto-Send (Library Template)'}
+          </button>
+        </div>
+      ) : (
+        <div className="mt-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#b9dbc4] bg-[#e3f1e7] px-3.5 py-2.5 text-xs font-extrabold text-[#1c604e]">
+            <span>Ch {rangeChapterStart}–{rangeChapterEnd} ({rangeChapterCount} Ch) × {rangePerChapter} Q = {rangeTotalQuestions} Questions</span>
+            <span>Original Library Poster · 1-by-1</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void sendLibraryRange()}
+            disabled={sendingTelegram || generating || rangeTotalQuestions < 1 || (!includeTextbook && !includeKnowledge)}
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#277b62] px-5 py-4 text-sm font-extrabold text-white shadow-sm disabled:bg-slate-300"
+          >
+            <PaperAirplaneIcon className="h-5 w-5" />
+            {sendingTelegram ? 'Auto-Sending Range…' : `Start Library Auto-Send (${rangeTotalQuestions} Q · Back-to-Back)`}
+          </button>
+        </div>
+      )}
 
       {logs.length > 0 && <div className="mt-4 grid gap-2 sm:grid-cols-2">{logs.map((log) => <div key={log.step} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600"><span className="mr-2 text-[#277b62]">{log.status === 'done' ? '✓' : '•'}</span>{log.step}<span className="ml-2 text-xs text-slate-400">{log.model}</span></div>)}</div>}
       {message && <div className={`mt-4 rounded-xl px-4 py-3 text-sm font-bold ${/queued|sending/i.test(message) && !/fail|error|unable|required/i.test(message) ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>{message}{message.toLowerCase().includes('login required') && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'account' }))} className="mt-3 block rounded-lg bg-white px-3 py-2 text-xs font-extrabold text-rose-700">Open Settings & Sign In</button>}</div>}

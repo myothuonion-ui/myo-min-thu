@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AcademicCapIcon, CheckCircleIcon, DocumentTextIcon, PaperClipIcon, TrashIcon, XMarkIcon } from '@heroicons/react/24/solid';
+import { StudioSelect } from './StudioSelect';
 import { extractKnowledgeAtoms, saveKnowledgeAtoms, type KnowledgeAtom } from '../services/knowledgeImportService';
 import type { LogEntry } from '../services/geminiService';
 import { getProviderSettings } from '../services/appSettingsService';
@@ -112,8 +113,24 @@ export const KnowledgeImportPanel: React.FC<{ embedded?: boolean }> = ({ embedde
         </header>
 
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          <label className="block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Chapter</span><select value={chapter} onChange={(event) => { setChapter(Number(event.target.value)); setReviewed(false); }} className="w-full rounded-xl border px-3 py-3 text-sm font-bold">{chapters.map((number) => <option key={number} value={number}>Chapter {number}</option>)}</select></label>
-          <label className="block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Default knowledge type</span><select value={defaultType} onChange={(event) => setDefaultType(event.target.value as KnowledgeAtom['knowledge_type'])} className="w-full rounded-xl border px-3 py-3 text-sm font-bold">{knowledgeTypes.map((type) => <option key={type} value={type}>{type.replace(/_/g, ' ')}</option>)}</select></label>
+          <div>
+            <span className="mb-1 block text-xs font-extrabold text-slate-600">Chapter</span>
+            <StudioSelect
+              ariaLabel="Knowledge chapter"
+              value={String(chapter)}
+              onChange={(val) => { setChapter(Number(val)); setReviewed(false); }}
+              options={chapters.map((number) => ({ value: String(number), label: `Chapter ${number}` }))}
+            />
+          </div>
+          <div>
+            <span className="mb-1 block text-xs font-extrabold text-slate-600">Default knowledge type</span>
+            <StudioSelect
+              ariaLabel="Default knowledge type"
+              value={defaultType}
+              onChange={(val) => setDefaultType(val as KnowledgeAtom['knowledge_type'])}
+              options={knowledgeTypes.map((type) => ({ value: type, label: type.replace(/_/g, ' ') }))}
+            />
+          </div>
           <label className="block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Source / page</span><input value={sourceLocation} onChange={(event) => setSourceLocation(event.target.value)} placeholder="Book 1 p.42" className="w-full rounded-xl border px-3 py-3 text-sm font-semibold" /></label>
         </div>
 
@@ -132,7 +149,12 @@ export const KnowledgeImportPanel: React.FC<{ embedded?: boolean }> = ({ embedde
           <div className="flex items-end justify-between gap-3"><div><div className="text-base font-black text-slate-950">AI extraction preview</div><div className="text-xs font-semibold text-slate-500">Edit or remove every item before approval.</div></div><span className="rounded-full bg-[#f8e5dc] px-3 py-1 text-xs font-black text-[#8f4434]">{atoms.length} items</span></div>
           <div className="mt-3 space-y-3">{atoms.map((atom, index) => <article key={`${atom.canonical_key}-${index}`} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="grid gap-3 sm:grid-cols-[180px_1fr_auto]">
-              <select value={atom.knowledge_type} onChange={(event) => updateAtom(index, { knowledge_type: event.target.value as KnowledgeAtom['knowledge_type'] })} className="rounded-xl border px-3 py-2 text-xs font-bold">{knowledgeTypes.map((type) => <option key={type} value={type}>{type.replace(/_/g, ' ')}</option>)}</select>
+              <StudioSelect
+                ariaLabel={`Knowledge ${index + 1} type`}
+                value={atom.knowledge_type}
+                onChange={(val) => updateAtom(index, { knowledge_type: val as KnowledgeAtom['knowledge_type'] })}
+                options={knowledgeTypes.map((type) => ({ value: type, label: type.replace(/_/g, ' ') }))}
+              />
               <input value={atom.label_ko || atom.canonical_key} onChange={(event) => updateAtom(index, { label_ko: event.target.value, canonical_key: atom.canonical_key || event.target.value })} className="rounded-xl border px-3 py-2 text-sm font-bold" aria-label={`Knowledge ${index + 1} Korean label`} />
               <button type="button" onClick={() => { setAtoms((current) => current.filter((_, itemIndex) => itemIndex !== index)); setReviewed(false); }} className="rounded-xl border border-rose-200 p-2 text-rose-600" aria-label={`Remove knowledge item ${index + 1}`}><TrashIcon className="h-5 w-5" /></button>
             </div>

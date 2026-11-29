@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircleIcon, CircleStackIcon } from '@heroicons/react/24/solid';
+import { StudioSelect } from './StudioSelect';
 import type { FlashcardContent } from '../types';
 import { getContentBankStatus, saveGeneratedDraft, type ContentBankStatus, type ReviewQuality } from '../services/contentBankService';
 
@@ -58,8 +59,27 @@ export const DatabaseDraftSaver: React.FC<{ content: FlashcardContent }> = ({ co
       </div>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Chapter</span><select value={chapter} onChange={(event) => { setChapter(event.target.value); setMessage(null); }} className="w-full rounded-xl border px-3 py-3 text-sm font-bold"><option value="">Unassigned</option>{chapterNumbers.map((number) => <option key={number} value={number}>Chapter {number}</option>)}</select></label>
-        <label><span className="mb-1 block text-xs font-extrabold text-slate-600">Content quality</span><select value={quality} onChange={(event) => { setQuality(event.target.value as ReviewQuality); setMessage(null); }} className="w-full rounded-xl border px-3 py-3 text-sm font-bold">{qualityOptions.map((option) => <option key={option.id} value={option.id}>{option.label} · {option.detail}</option>)}</select></label>
+        <div>
+          <span className="mb-1 block text-xs font-extrabold text-slate-600">Chapter</span>
+          <StudioSelect
+            ariaLabel="Chapter"
+            value={chapter}
+            onChange={(val) => { setChapter(val); setMessage(null); }}
+            options={[
+              { value: '', label: 'Unassigned' },
+              ...chapterNumbers.map((number) => ({ value: String(number), label: `Chapter ${number}` })),
+            ]}
+          />
+        </div>
+        <div>
+          <span className="mb-1 block text-xs font-extrabold text-slate-600">Content quality</span>
+          <StudioSelect
+            ariaLabel="Content quality"
+            value={quality}
+            onChange={(val) => { setQuality(val as ReviewQuality); setMessage(null); }}
+            options={qualityOptions.map((option) => ({ value: option.id, label: `${option.label} · ${option.detail}` }))}
+          />
+        </div>
       </div>
 
       <button type="button" onClick={handleSave} disabled={!status?.authorized || saving} className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[#c8664a] px-4 py-3 text-sm font-extrabold text-white disabled:bg-slate-300"><CheckCircleIcon className="h-5 w-5" /> {saving ? 'Saving…' : `Save as ${qualityOptions.find((item) => item.id === quality)?.label}`}</button>

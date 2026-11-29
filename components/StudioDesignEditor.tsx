@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { STUDIO_TYPES, STUDIO_THEMES, TYPE_NAMES, THEME_NAMES, normalizeStudioSettings, type StudioSettings } from '../supabase/functions/_shared/studio-layout';
+import { StudioSelect } from './StudioSelect';
 
 export const StudioDesignEditor: React.FC<{ value: StudioSettings; onChange: (value: StudioSettings) => void }> = ({ value, onChange }) => {
   const [error, setError] = useState('');
@@ -34,8 +35,22 @@ export const StudioDesignEditor: React.FC<{ value: StudioSettings; onChange: (va
     <div><h3 className="font-bold text-slate-900">Themes by question type</h3><p className="mt-1 text-xs text-slate-500">Each type keeps its own theme. Create mode uses its existing designs.</p></div>
     <div className="space-y-2">{STUDIO_TYPES.map((type) => <div key={type} className="grid grid-cols-[95px_1fr] items-center gap-2 sm:grid-cols-[100px_1fr_1fr]">
       <span className="text-xs font-bold text-slate-700">{TYPE_NAMES[type]}</span>
-      <select aria-label={`${TYPE_NAMES[type]} theme`} value={settings.themes[type]} onChange={(e) => onChange({ ...settings, themes: { ...settings.themes, [type]: e.target.value } })} className="studio-input">{STUDIO_THEMES.map((theme) => <option key={theme} value={theme}>{THEME_NAMES[theme]}</option>)}</select>
-      <select aria-label={`${TYPE_NAMES[type]} output`} value={settings.outputs[type]} onChange={(e) => onChange({ ...settings, outputs: { ...settings.outputs, [type]: e.target.value } })} className="studio-input col-start-2 sm:col-start-auto"><option value="text">Text</option><option value="template">Built-in Image</option></select>
+      <StudioSelect
+        ariaLabel={`${TYPE_NAMES[type]} theme`}
+        value={settings.themes[type]}
+        onChange={(val) => onChange({ ...settings, themes: { ...settings.themes, [type]: val as any } })}
+        options={STUDIO_THEMES.map((theme) => ({ value: theme, label: THEME_NAMES[theme] }))}
+      />
+      <StudioSelect
+        ariaLabel={`${TYPE_NAMES[type]} output`}
+        value={settings.outputs[type]}
+        onChange={(val) => onChange({ ...settings, outputs: { ...settings.outputs, [type]: val as any } })}
+        className="col-start-2 sm:col-start-auto"
+        options={[
+          { value: 'text', label: 'Text' },
+          { value: 'template', label: 'Built-in Image' },
+        ]}
+      />
     </div>)}</div>
     <details className="rounded-xl border border-slate-200 p-3" open>
       <summary className="cursor-pointer text-sm font-bold text-slate-800">Your branding</summary>
@@ -49,7 +64,20 @@ export const StudioDesignEditor: React.FC<{ value: StudioSettings; onChange: (va
         <label className="studio-field">Logo text<input aria-label="Logo text" className="studio-input" value={brand.logoText} maxLength={80} onChange={(e) => changeBrand({ logoText: e.target.value })} /></label>
         <label className="studio-field">Footer text<input aria-label="Footer text" className="studio-input" value={brand.footer} maxLength={100} onChange={(e) => changeBrand({ footer: e.target.value })} /></label>
         <div className="grid grid-cols-2 gap-3">
-          <label className="studio-field">Logo position<select aria-label="Logo position" value={brand.position} onChange={(e) => changeBrand({ position: e.target.value as typeof brand.position })} className="studio-input"><option value="header">Header</option><option value="footer">Footer</option><option value="watermark">Watermark</option><option value="hidden">Hidden</option></select></label>
+          <div className="studio-field">
+            <span>Logo position</span>
+            <StudioSelect
+              ariaLabel="Logo position"
+              value={brand.position}
+              onChange={(val) => changeBrand({ position: val as typeof brand.position })}
+              options={[
+                { value: 'header', label: 'Header' },
+                { value: 'footer', label: 'Footer' },
+                { value: 'watermark', label: 'Watermark' },
+                { value: 'hidden', label: 'Hidden' },
+              ]}
+            />
+          </div>
           <label className="studio-field">Logo opacity · {Math.round(brand.opacity * 100)}%<input aria-label="Logo opacity" type="range" min="0" max="1" step="0.05" value={brand.opacity} onChange={(e) => changeBrand({ opacity: Number(e.target.value) })} /></label>
         </div>
         {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}

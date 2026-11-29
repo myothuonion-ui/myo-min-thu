@@ -46,6 +46,7 @@ import {
 import { fetchLatestProviderModels, testProviderConnection } from '../services/providerChatService';
 import { generateListeningVoiceSample } from '../services/listeningService';
 import { ADVANCED_NVIDIA_SERVICES, groupNvidiaModels, RECOMMENDED_NVIDIA_MODELS } from '../services/nvidiaModelCatalog';
+import { StudioSelect, type StudioSelectOption } from './StudioSelect';
 import { TelegramAutomationPanel } from './TelegramAutomationPanel';
 
 const defaultWatermarkSettings: Omit<WatermarkSettings, 'logo'> = {
@@ -512,50 +513,50 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                   <div className="rounded-2xl border border-indigo-100 bg-indigo-50/70 p-3 space-y-3">
                     <div className="text-xs font-black text-indigo-950">Active AI Provider Routing</div>
                     <div className="grid gap-2 sm:grid-cols-2">
-                      <label className="block">
+                      <div className="block">
                         <span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-600">Primary Generator</span>
-                        <select
-                          aria-label="Active AI Provider"
+                        <StudioSelect
+                          ariaLabel="Active AI Provider"
                           value={activeProvider}
-                          onChange={(event) => {
-                            const next = event.target.value as ActiveProviderMode;
+                          onChange={(val) => {
+                            const next = val as ActiveProviderMode;
                             setActiveProvider(next);
                             if (next !== 'auto') setApiTab(next);
                             setMessage(null);
                           }}
-                          className={inputClass}
-                        >
-                          <option value="auto">Auto (NVIDIA + Gemini)</option>
-                          <option value="gemini">Gemini only (Selected model)</option>
-                          <option value="nvidia">NVIDIA only (Selected model)</option>
-                          <option value="openai">OpenAI only</option>
-                          <option value="openrouter">OpenRouter only</option>
-                          <option value="deepseek">DeepSeek only</option>
-                          <option value="groq">Groq only</option>
-                          <option value="anthropic">Anthropic Claude only</option>
-                          <option value="custom">Custom OpenAI API only</option>
-                        </select>
-                      </label>
-                      <label className="block">
+                          options={[
+                            { value: 'auto', label: 'Auto (NVIDIA + Gemini)' },
+                            { value: 'gemini', label: 'Gemini only (Selected model)' },
+                            { value: 'nvidia', label: 'NVIDIA only (Selected model)' },
+                            { value: 'openai', label: 'OpenAI only' },
+                            { value: 'openrouter', label: 'OpenRouter only' },
+                            { value: 'deepseek', label: 'DeepSeek only' },
+                            { value: 'groq', label: 'Groq only' },
+                            { value: 'anthropic', label: 'Anthropic Claude only' },
+                            { value: 'custom', label: 'Custom OpenAI API only' },
+                          ]}
+                        />
+                      </div>
+                      <div className="block">
                         <span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-slate-600">QA Reviewer</span>
-                        <select
-                          aria-label="QA Reviewer Provider"
+                        <StudioSelect
+                          ariaLabel="QA Reviewer Provider"
                           value={qaProvider}
-                          onChange={(event) => { setQaProvider(event.target.value as QaProviderMode); setMessage(null); }}
-                          className={inputClass}
-                        >
-                          <option value="same">Same as generator</option>
-                          <option value="auto">Auto (Dual QA when available)</option>
-                          <option value="gemini">Gemini</option>
-                          <option value="nvidia">NVIDIA</option>
-                          <option value="openai">OpenAI</option>
-                          <option value="openrouter">OpenRouter</option>
-                          <option value="deepseek">DeepSeek</option>
-                          <option value="groq">Groq</option>
-                          <option value="anthropic">Anthropic Claude</option>
-                          <option value="custom">Custom OpenAI API</option>
-                        </select>
-                      </label>
+                          onChange={(val) => { setQaProvider(val as QaProviderMode); setMessage(null); }}
+                          options={[
+                            { value: 'same', label: 'Same as generator' },
+                            { value: 'auto', label: 'Auto (Dual QA when available)' },
+                            { value: 'gemini', label: 'Gemini' },
+                            { value: 'nvidia', label: 'NVIDIA' },
+                            { value: 'openai', label: 'OpenAI' },
+                            { value: 'openrouter', label: 'OpenRouter' },
+                            { value: 'deepseek', label: 'DeepSeek' },
+                            { value: 'groq', label: 'Groq' },
+                            { value: 'anthropic', label: 'Anthropic Claude' },
+                            { value: 'custom', label: 'Custom OpenAI API' },
+                          ]}
+                        />
+                      </div>
                     </div>
                     <div className="text-[11px] font-semibold text-indigo-900/80">
                       Pick a dedicated provider (e.g. Gemini only or NVIDIA only) and check live latest models below before saving.
@@ -591,9 +592,13 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                           {geminiModelsBusy ? 'Checking…' : 'Check latest models'}
                         </button>
                       </div>
-                      <select id="gemini-model" value={geminiModel} onChange={(event) => { setGeminiModel(event.target.value); setMessage(null); }} className={inputClass}>
-                        {geminiModels.map((model) => <option key={model} value={model}>{model}</option>)}
-                      </select>
+                      <StudioSelect
+                        id="gemini-model"
+                        ariaLabel="Gemini model"
+                        value={geminiModel}
+                        onChange={(val) => { setGeminiModel(val); setMessage(null); }}
+                        options={geminiModels.map((model) => ({ value: model, label: model }))}
+                      />
                       <div className="mt-2 grid grid-cols-2 gap-2">
                         <button type="button" onClick={testGeminiModel} disabled={geminiTestBusy} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-extrabold text-slate-700 disabled:opacity-50">{geminiTestBusy ? 'Testing…' : 'Test Gemini Model'}</button>
                         <button type="button" onClick={saveApiSettings} className="rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-extrabold text-white">Save Gemini</button>
@@ -615,11 +620,29 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                           {nvidiaModelsBusy ? 'Loading…' : 'Refresh models'}
                         </button>
                       </div>
-                      <select id="nvidia-model" value={nvidiaModel} onChange={(event) => { setNvidiaModel(event.target.value); setMessage(null); }} className={inputClass}>
-                        {groupedNvidiaModels.recommended.length > 0 && <optgroup label="Recommended Models">{groupedNvidiaModels.recommended.map((model) => <option key={model.id} value={model.id}>{model.label} · {model.id}</option>)}</optgroup>}
-                        {groupedNvidiaModels.chat.length > 0 && <optgroup label="All Compatible Chat Models">{groupedNvidiaModels.chat.map((model) => <option key={model} value={model}>{model}</option>)}</optgroup>}
-                        {groupedNvidiaModels.vision.length > 0 && <optgroup label="Vision Models">{groupedNvidiaModels.vision.map((model) => <option key={model} value={model}>{model}</option>)}</optgroup>}
-                      </select>
+                      <StudioSelect
+                        id="nvidia-model"
+                        ariaLabel="NVIDIA model"
+                        value={nvidiaModel}
+                        onChange={(val) => { setNvidiaModel(val); setMessage(null); }}
+                        options={[
+                          ...groupedNvidiaModels.recommended.map((model): StudioSelectOption => ({
+                            value: model.id,
+                            label: `${model.label} · ${model.id}`,
+                            group: 'Recommended Models',
+                          })),
+                          ...groupedNvidiaModels.chat.map((model): StudioSelectOption => ({
+                            value: model,
+                            label: model,
+                            group: 'All Compatible Chat Models',
+                          })),
+                          ...groupedNvidiaModels.vision.map((model): StudioSelectOption => ({
+                            value: model,
+                            label: model,
+                            group: 'Vision Models',
+                          })),
+                        ]}
+                      />
                       <div className="mt-2 rounded-xl border border-indigo-100 bg-indigo-50 px-3 py-2 text-[11px] font-semibold leading-relaxed text-indigo-800">
                         GLM 5.2 stays in Recommended Models even when NVIDIA Refresh omits it. Select it, use Test Model to confirm access for your key, then Save Model.
                       </div>
@@ -678,19 +701,20 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                             </button>
                           </div>
                           {models.length > 0 && (
-                            <select
+                            <StudioSelect
                               id={`provider-model-${id}`}
+                              ariaLabel={`${meta.label} model`}
                               value={models.includes(cfg.model) ? cfg.model : '__custom__'}
-                              onChange={(event) => {
-                                if (event.target.value !== '__custom__') {
-                                  setExtraProviders((prev) => ({ ...prev, [id]: { ...cfg, model: event.target.value } }));
+                              onChange={(val) => {
+                                if (val !== '__custom__') {
+                                  setExtraProviders((prev) => ({ ...prev, [id]: { ...cfg, model: val } }));
                                 }
                               }}
-                              className={inputClass}
-                            >
-                              {models.map((model) => <option key={model} value={model}>{model}</option>)}
-                              <option value="__custom__">Custom model ID…</option>
-                            </select>
+                              options={[
+                                ...models.map((model) => ({ value: model, label: model })),
+                                { value: '__custom__', label: 'Custom model ID…' },
+                              ]}
+                            />
                           )}
                           <input
                             aria-label={`${meta.label} model ID`}
@@ -758,12 +782,15 @@ export const AppSettingsPanel: React.FC<{ embedded?: boolean }> = ({ embedded = 
                     ['manVoice', 'Man voice'],
                     ['womanVoice', 'Woman voice'],
                   ] as const).map(([key, label]) => (
-                    <label key={key} className="block">
+                    <div key={key} className="block">
                       <span className="mb-1 block text-xs font-extrabold text-slate-600">{label}</span>
-                      <select value={listeningVoices[key]} onChange={(event) => { clearVoiceSample(); setListeningVoices((current) => ({ ...current, [key]: event.target.value })); }} className={inputClass}>
-                        {ttsVoices.map(([name, style]) => <option key={name} value={name}>{name} — {style}</option>)}
-                      </select>
-                    </label>
+                      <StudioSelect
+                        ariaLabel={label}
+                        value={listeningVoices[key]}
+                        onChange={(val) => { clearVoiceSample(); setListeningVoices((current) => ({ ...current, [key]: val })); }}
+                        options={ttsVoices.map(([name, style]) => ({ value: name, label: `${name} — ${style}` }))}
+                      />
+                    </div>
                   ))}
                   <label className="block">
                     <span className="mb-1 block text-xs font-extrabold text-slate-600">Voice direction</span>

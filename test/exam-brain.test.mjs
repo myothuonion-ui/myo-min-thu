@@ -70,6 +70,38 @@ test('zero-token validator enforces UBT format, normalizes blanks, and detects d
   const dupHistory = validateExamQuestionCode(validBlank.normalized, [validBlank.normalized.question_text]);
   assert.equal(dupHistory.ok, false);
   assert.ok(dupHistory.issues.some((i) => /Duplicate question/i.test(i)));
+
+  // TOPIK 3-4 guard: reject lazy sentence-final "...습니다" blanks on Medium & Hard
+  const lazyFinal = validateExamQuestionCode({
+    type: 'blank',
+    title: '빈칸에 들어갈 가장 알맞은 것을 고르십시오.',
+    question_text: '작업이 끝나면 반드시 전원을 --------습니다.',
+    options: [
+      { id: 1, text: '꺼야 하' },
+      { id: 2, text: '켜야 하' },
+      { id: 3, text: '바꿔야 하' },
+      { id: 4, text: '고쳐야 하' },
+    ],
+    correct_option: 1,
+    correct_answer: '꺼야 하',
+  }, undefined, 'hard');
+  assert.equal(lazyFinal.ok, false);
+  assert.ok(lazyFinal.issues.some((i) => /mid-sentence/i.test(i)));
+
+  const midSentenceHard = validateExamQuestionCode({
+    type: 'blank',
+    title: '빈칸에 들어갈 가장 알맞은 것을 고르십시오.',
+    question_text: '어젯밤 갑자기 비가 -------- 오늘 현장 공사는 내일로 연기하기로 했습니다.',
+    options: [
+      { id: 1, text: '오는 바람에' },
+      { id: 2, text: '오는 대신에' },
+      { id: 3, text: '오지 않도록' },
+      { id: 4, text: '오더라도' },
+    ],
+    correct_option: 1,
+    correct_answer: '오는 바람에',
+  }, undefined, 'hard');
+  assert.equal(midSentenceHard.ok, true);
 });
 
 test('provider-agnostic rubric, temperatures, and unified prompt support normal/medium/hard', () => {
@@ -89,6 +121,8 @@ test('provider-agnostic rubric, temperatures, and unified prompt support normal/
     primarySkill: 'reading',
   });
   assert.ok(prompt.includes('DIFFICULTY = HARD'));
+  assert.ok(prompt.includes('TOPIK Level 3-4'));
+  assert.ok(prompt.includes('PATTERN FOCUS:'));
   assert.ok(prompt.includes('GOLDEN EXAMPLE (reading)'));
 });
 

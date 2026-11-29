@@ -86,8 +86,8 @@ Format:
   4. DIFFICULTY: Medium-Hard EPS-TOPIK level. Do NOT use obscure TOPIK II academic words.
   5. QUALITY GATE: Internally solve your own question. If 2 answers seem plausible, RE-WRITE IT.
   
-  The question_text MUST contain a blank space formatted exactly as "--------".
-  NO EXPLANATION FIELD IS NEEDED.
+  The question_text MUST place "--------" MID-SENTENCE (connective clause, particle/collocation, or contextual phrase). NEVER put "--------" at a lazy sentence-final "...습니다" ending on Medium or Hard.
+  Keep "explanation_mm" as a concise 1-sentence Myanmar summary (<= 140 chars) for JSON/DB storage only.
   
   Output strictly in this JSON format:
   {
@@ -654,7 +654,7 @@ Output ONLY the final, corrected JSON.`;
     }
 
     if (isUnifiedExamMode) {
-      const codeCheck = validateExamQuestionCode(jsonResponse);
+      const codeCheck = validateExamQuestionCode(jsonResponse, undefined, activeBrainLevel);
       if (!codeCheck.ok && (qaTarget || primaryProvider)) {
         const repairTarget = qaTarget || primaryProvider!;
         addLog("Auto-Repairing Format", repairTarget.label, "running");

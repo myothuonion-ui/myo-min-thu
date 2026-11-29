@@ -6,6 +6,7 @@ import { CardFitGuard, type CardFitState } from './CardFitGuard';
 import { regenerateListeningAudio } from '../services/listeningService';
 import { getProviderSettings } from '../services/appSettingsService';
 import { validateFlashcardContent } from '../services/generationValidationService';
+import { StudioSelect } from './StudioSelect';
 
 const hiddenKeys = new Set([
   'type', 'id', 'logo', 'logo_settings', 'image', 'image_settings', 'audio_base64',
@@ -53,23 +54,31 @@ const FieldEditor: React.FC<FieldEditorProps> = ({ fieldKey, value, path, draft,
       ? (draft as any).options.map((option: any) => String(option?.text ?? option ?? '')).filter(Boolean)
       : null;
     return (
-      <label className="block">
+      <div className="block">
         <span className="mb-1.5 block text-[10px] font-black uppercase tracking-[0.13em] text-slate-500">{labelFor(fieldKey)}</span>
         {answerOptions && answerOptions.length > 0 ? (
-          <select value={value} onChange={(event) => update(event.target.value)} className={inputClass}>
-            {!answerOptions.includes(value) && <option value={value}>Invalid current answer — choose one</option>}
-            {answerOptions.map((option: string, index: number) => <option key={`${index}-${option}`} value={option}>{index + 1}. {option}</option>)}
-          </select>
+          <StudioSelect
+            ariaLabel={labelFor(fieldKey)}
+            value={value}
+            onChange={(val) => update(val)}
+            options={[
+              ...(!answerOptions.includes(value) ? [{ value, label: 'Invalid current answer — choose one' }] : []),
+              ...answerOptions.map((option: string, index: number) => ({ value: option, label: `${index + 1}. ${option}` })),
+            ]}
+          />
         ) : options ? (
-          <select value={value} onChange={(event) => update(event.target.value)} className={inputClass}>
-            {options.map((option) => <option key={option} value={option}>{labelFor(option)}</option>)}
-          </select>
+          <StudioSelect
+            ariaLabel={labelFor(fieldKey)}
+            value={value}
+            onChange={(val) => update(val)}
+            options={options.map((option) => ({ value: option, label: labelFor(option) }))}
+          />
         ) : multiline ? (
           <textarea value={value} onChange={(event) => update(event.target.value)} rows={Math.min(8, Math.max(3, Math.ceil(value.length / 90)))} className={inputClass} />
         ) : (
           <input value={value} onChange={(event) => update(event.target.value)} className={inputClass} />
         )}
-      </label>
+      </div>
     );
   }
 

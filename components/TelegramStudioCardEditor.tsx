@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { normalizeStudioSettings, renderStudioPages, TYPE_NAMES, type StudioQuestion, type StudioSettings } from '../supabase/functions/_shared/studio-layout';
 import { StudioDesignEditor } from './StudioDesignEditor';
+import { StudioSelect } from './StudioSelect';
 import type { TelegramAutomationDashboard } from '../services/telegramAutomationService';
 
 type Post = TelegramAutomationDashboard['queuedPosts'][number];
@@ -51,13 +52,36 @@ export const TelegramStudioCardEditor: React.FC<{ post: Post; fallbackSettings?:
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="space-y-4">
           <div className="studio-tabs"><button type="button" className={tab==='content'?'is-active':''} onClick={()=>setTab('content')}>Text & answer</button><button type="button" className={tab==='design'?'is-active':''} onClick={()=>setTab('design')}>Theme & branding</button></div>
-          <label className="studio-field">Output<select aria-label="Card output" value={mode} onChange={(e)=>setMode(e.target.value as typeof mode)} className="studio-input"><option value="text">Text</option><option value="template">Built-in Image</option><option value="quiz">Telegram Quiz</option></select></label>
+          <div className="studio-field">
+            <span>Output</span>
+            <StudioSelect
+              ariaLabel="Card output"
+              value={mode}
+              onChange={(val) => setMode(val as typeof mode)}
+              options={[
+                { value: 'text', label: 'Text' },
+                { value: 'template', label: 'Built-in Image' },
+                { value: 'quiz', label: 'Telegram Quiz' },
+              ]}
+            />
+          </div>
           {tab==='content' ? <>
             {field('title','Title',160,1)}
             {content.type !== 'listening' && field('passage','Reading passage',20000,6)}
             {field('question_text','Question',1500)}
             {content.options.map((option,index)=><label className="studio-field" key={index}>Choice {index+1}<textarea aria-label={`Choice ${index+1}`} className="studio-input" rows={2} value={option.text} maxLength={500} onChange={(e)=>setContent({...content,options:content.options.map((o,i)=>i===index?{...o,text:e.target.value}:o)})} /></label>)}
-            <label className="studio-field">Correct answer<select aria-label="Correct answer" className="studio-input" value={content.correct_option || ''} onChange={(e)=>setContent({...content,correct_option:Number(e.target.value)})}><option value="" disabled>Select answer</option>{content.options.map((o,i)=><option key={i} value={i+1}>{i+1}. {o.text}</option>)}</select></label>
+            <div className="studio-field">
+              <span>Correct answer</span>
+              <StudioSelect
+                ariaLabel="Correct answer"
+                value={String(content.correct_option || '')}
+                onChange={(val) => setContent({ ...content, correct_option: Number(val) })}
+                options={[
+                  { value: '', label: 'Select answer', disabled: true },
+                  ...content.options.map((o, i) => ({ value: String(i + 1), label: `${i + 1}. ${o.text}` })),
+                ]}
+              />
+            </div>
             {field('explanation_mm','Myanmar explanation',2500,4)}
             {content.type==='listening' && <>{field('transcript_kr','Korean audio transcript — editor only',1000,5)}<p className="text-xs text-slate-500">Changing this text regenerates the audio during QA.</p></>}
           </> : <StudioDesignEditor value={settings} onChange={setSettings} />}
