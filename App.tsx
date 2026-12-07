@@ -508,14 +508,14 @@ const App: React.FC = () => {
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#e8efe9] pt-2.5">
                     <span className="text-xs font-bold text-[#647b72]">Brain Level</span>
                     <div className="ink-brain-pill" role="group" aria-label="Brain Level">
-                      {(['normal', 'medium', 'hard'] as const).map((lvl) => (
+                      {(['normal', 'medium', 'hard', 'extra_hard'] as const).map((lvl) => (
                         <button
                           key={lvl}
                           type="button"
                           onClick={() => setBrainLevelState(setBrainLevel(lvl))}
                           className={`ink-brain-btn ${brainLevel === lvl ? 'is-active' : ''}`}
                         >
-                          {lvl === 'normal' ? 'Normal' : lvl === 'medium' ? 'Medium' : 'Hard'}
+                          {lvl === 'normal' ? 'Normal' : lvl === 'medium' ? 'Medium' : lvl === 'hard' ? 'Hard' : 'Extra Hard'}
                         </button>
                       ))}
                     </div>

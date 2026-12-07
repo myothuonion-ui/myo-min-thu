@@ -324,6 +324,104 @@ async function startServer() {
     }
   });
 
+  app.post('/api/telegram-direct', async (req, res) => {
+    try {
+      const botToken = String(req.body?.botToken || '').trim();
+      const chatId = String(req.body?.chatId || '').trim();
+      const mode = req.body?.mode === 'quiz' ? 'quiz' : 'photo';
+      if (!/^\d{6,16}:[A-Za-z0-9_-]{20,}$/.test(botToken)) {
+        return res.status(400).json({ error: 'Invalid Telegram Bot Token. Save your bot token in Settings → Telegram first.' });
+      }
+      if (!chatId) {
+        return res.status(400).json({ error: 'Missing Telegram Channel / Chat ID. Save your destination in Settings → Telegram first.' });
+      }
+
+      const sendTelegramForm = async (method: string, form: FormData) => {
+        const resp = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+          method: 'POST',
+          body: form,
+          signal: AbortSignal.timeout(45_000),
+        });
+        const data: any = await resp.json().catch(() => ({}));
+        if (!resp.ok || data?.ok === false) {
+          throw new Error(data?.description || `Telegram ${method} failed (${resp.status})`);
+        }
+        return data.result;
+      };
+
+      const sendTelegramJson = async (method: string, payload: Record<string, unknown>) => {
+        const resp = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(30_000),
+        });
+        const data: any = await resp.json().catch(() => ({}));
+        if (!resp.ok || data?.ok === false) {
+          throw new Error(data?.description || `Telegram ${method} failed (${resp.status})`);
+        }
+        return data.result;
+      };
+
+      const caption = typeof req.body?.caption === 'string' ? req.body.caption.slice(0, 1000) : '';
+      const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.replace(/^data:[^;]+;base64,/, '') : '';
+      let messageId = '';
+
+      if (audioBase64) {
+        const audioForm = new FormData();
+        audioForm.append('chat_id', chatId);
+        if (caption) audioForm.append('caption', caption);
+        const audioBuf = Buffer.from(audioBase64, 'base64');
+        const filename = String(req.body?.audioFilename || 'eps-topik-listening.wav');
+        audioForm.append('document', new Blob([audioBuf], { type: 'audio/wav' }), filename);
+        const audioResult = await sendTelegramForm('sendDocument', audioForm);
+        messageId = String(audioResult?.message_id || '');
+      }
+
+      if (mode === 'quiz') {
+        const question = String(req.body?.questionText || '').trim().slice(0, 300);
+        const passage = String(req.body?.passage || '').trim();
+        const options = Array.isArray(req.body?.options)
+          ? req.body.options.slice(0, 4).map((text: unknown) => ({ text: String(text || '').trim().slice(0, 100) }))
+          : [];
+        if (!question || options.length < 2) {
+          return res.status(400).json({ error: 'Quiz poll requires a question and at least 2 options.' });
+        }
+        const correctOptionIndex = Math.max(0, Math.min(options.length - 1, Number(req.body?.correctOptionIndex) || 0));
+        const description = `${caption}${passage ? `\n\n${passage}` : ''}`.trim().slice(0, 1024);
+        const pollResult = await sendTelegramJson('sendPoll', {
+          chat_id: chatId,
+          question,
+          ...(description ? { description } : {}),
+          options,
+          type: 'quiz',
+          correct_option_ids: [correctOptionIndex],
+          ...(typeof req.body?.explanation === 'string' && req.body.explanation.trim()
+            ? { explanation: req.body.explanation.trim().slice(0, 200) }
+            : {}),
+          is_anonymous: true,
+        });
+        messageId = String(pollResult?.message_id || messageId);
+        return res.json({ ok: true, messageId });
+      }
+
+      const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.replace(/^data:[^;]+;base64,/, '') : '';
+      if (!imageBase64) {
+        return res.status(400).json({ error: 'Missing imageBase64 for Main Template photo send.' });
+      }
+      const photoForm = new FormData();
+      photoForm.append('chat_id', chatId);
+      if (caption && !audioBase64) photoForm.append('caption', caption);
+      const imageBuf = Buffer.from(imageBase64, 'base64');
+      photoForm.append('photo', new Blob([imageBuf], { type: 'image/png' }), `eps-topik-${Date.now()}.png`);
+      const photoResult = await sendTelegramForm('sendPhoto', photoForm);
+      messageId = String(photoResult?.message_id || messageId);
+      return res.json({ ok: true, messageId });
+    } catch (error: any) {
+      return res.status(400).json({ error: error?.message || 'Direct Telegram send failed.' });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     // Dynamic import keeps Vite out of the packaged production runtime.
     const { createServer: createViteServer } = await import('vite');

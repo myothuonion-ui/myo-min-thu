@@ -123,7 +123,8 @@ test('delivery uses the design from the atomic claim and cached media without ca
     if (String(url).startsWith('https://api.telegram.org/')) {
       assert.match(String(url), /sendPhoto$/);
       assert.ok(init.body instanceof FormData);
-      assert.match(init.body.get('caption'), /<tg-spoiler>.*첫째/s);
+      assert.ok(String(init.body.get('caption') || '').trim().length > 0);
+      assert.doesNotMatch(String(init.body.get('caption') || ''), /<tg-spoiler>|အဖြေမှန်/s);
       assert.equal(init.body.get('parse_mode'), 'HTML');
       assert.ok(init.body.get('photo') instanceof Blob);
       sent++;

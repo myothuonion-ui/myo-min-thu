@@ -159,7 +159,7 @@ export interface ScheduleRecord {
   post_interval_minutes: number;
   max_posts_per_run: number | null;
   days_of_week: number[];
-  difficulty: 'normal' | 'easy' | 'medium' | 'hard' | 'mixed';
+  difficulty: 'normal' | 'easy' | 'medium' | 'hard' | 'extra_hard' | 'mixed';
   card_style?: 'library' | 'studio';
   caption_style: 'mixed' | 'friendly' | 'exam' | 'challenge';
   output_mode: 'quiz' | 'template' | 'auto' | 'text';
@@ -240,8 +240,8 @@ export function normalizeScheduleInput(input: any, owner: { id: string; email: s
     post_interval_minutes: clampInt(input?.postIntervalMinutes, 0, 1440),
     max_posts_per_run: input?.maxPostsPerRun == null ? null : clampInt(input.maxPostsPerRun, 1, 10_000),
     days_of_week: days,
-    difficulty: ['normal', 'easy', 'medium', 'hard', 'mixed'].includes(input?.difficulty) ? input.difficulty : 'mixed',
-    card_style: input?.cardStyle === 'studio' ? 'studio' : 'library',
+    difficulty: ['normal', 'easy', 'medium', 'hard', 'extra_hard', 'mixed'].includes(input?.difficulty) ? input.difficulty : 'mixed',
+    card_style: 'library',
     caption_style: ['mixed', 'friendly', 'exam', 'challenge'].includes(input?.captionStyle) ? input.captionStyle : 'mixed',
     output_mode: outputMode,
     chapter_strategy: ['all', 'sequential', 'random'].includes(input?.chapterStrategy) ? input.chapterStrategy : 'sequential',
@@ -1455,13 +1455,11 @@ async function publishQuestion(chapter: number, item: GeneratedQuestion, index: 
   if (outputMode === 'template') {
     const paths = mediaPaths.length ? mediaPaths : mediaPath?.endsWith('.png') ? [mediaPath] : [];
     if (!paths.length || paths.length > 10) throw new Error('The card album has not passed QA.');
-    const answer = `အဖြေမှန်: ${item.correct_option}. ${item.correct_answer}`;
-    const captionWithAnswer = `${escapeHtml(caption)}\n\n<tg-spoiler>${escapeHtml(answer)}</tg-spoiler>`;
-    const shortCaption = caption.length + answer.length + 2 <= 1000 ? captionWithAnswer : escapeHtml(caption);
+    const cleanCaption = escapeHtml(caption).slice(0, 1000);
     const form = new FormData();
     form.append('chat_id', config.telegramChatId);
     if (paths.length === 1) {
-      form.append('caption', shortCaption);
+      form.append('caption', cleanCaption);
       form.append('parse_mode', 'HTML');
       form.append('photo', new Blob([await readPreparedMedia(paths[0], ownerId)], { type: 'image/png' }), `eps-chapter-${chapter}-q${index}.png`);
       const photo = await telegramApi('sendPhoto', config.telegramToken, form);
@@ -1470,15 +1468,11 @@ async function publishQuestion(chapter: number, item: GeneratedQuestion, index: 
       const media = [];
       for (let page = 0; page < paths.length; page++) {
         form.append(`page${page}`, new Blob([await readPreparedMedia(paths[page], ownerId)], { type: 'image/png' }), `eps-q${index}-page${page + 1}.png`);
-        media.push({ type: 'photo', media: `attach://page${page}`, ...(page === 0 ? { caption: shortCaption, parse_mode: 'HTML' } : {}) });
+        media.push({ type: 'photo', media: `attach://page${page}`, ...(page === 0 ? { caption: cleanCaption, parse_mode: 'HTML' } : {}) });
       }
       form.append('media', JSON.stringify(media));
       const album = await telegramApi('sendMediaGroup', config.telegramToken, form);
       sentIds.push(...(Array.isArray(album) ? album.map((message) => String(message.message_id || '')) : []));
-    }
-    if (caption.length + answer.length + 2 > 1000) {
-      const solution = await telegramApi('sendMessage', config.telegramToken, { chat_id: config.telegramChatId, text: `<tg-spoiler>${escapeHtml(answer)}</tg-spoiler>`, parse_mode: 'HTML' });
-      sentIds.push(String(solution?.message_id || ''));
     }
     return sentIds.filter(Boolean).join(',');
   }

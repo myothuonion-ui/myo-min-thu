@@ -1,7 +1,7 @@
 // Unified EPS-TOPIK Exam Brain & 3-Tier Context Harness.
 // Runtime-agnostic TypeScript module shared by Vite frontend and Supabase Deno functions.
 
-export type BrainLevel = 'normal' | 'medium' | 'hard';
+export type BrainLevel = 'normal' | 'medium' | 'hard' | 'extra_hard';
 export type ExamSkill = 'vocab' | 'grammar' | 'blank' | 'reading' | 'listening';
 
 export interface ChapterDigest {
@@ -14,11 +14,12 @@ export interface ChapterDigest {
   source_hash: string;
 }
 
-export const BRAIN_LEVELS: readonly BrainLevel[] = ['normal', 'medium', 'hard'] as const;
+export const BRAIN_LEVELS: readonly BrainLevel[] = ['normal', 'medium', 'hard', 'extra_hard'] as const;
 
 export function normalizeBrainLevel(value: unknown): BrainLevel {
-  const normalized = String(value ?? '').trim().toLowerCase();
+  const normalized = String(value ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (normalized === 'normal' || normalized === 'easy') return 'normal';
+  if (normalized === 'extra_hard' || normalized === 'extrahard') return 'extra_hard';
   if (normalized === 'hard') return 'hard';
   return 'medium';
 }
@@ -27,6 +28,7 @@ export function normalizedTemperatureFor(level: BrainLevel, isQa = false): numbe
   if (isQa) return 0.1;
   if (level === 'normal') return 0.25;
   if (level === 'hard') return 0.35;
+  if (level === 'extra_hard') return 0.38;
   return 0.3;
 }
 
@@ -58,6 +60,13 @@ export const BRAIN_LEVEL_RUBRIC: Record<BrainLevel, string> = {
     '- For reading: test implicit inference, exception/condition traps, or "다음 글의 내용과 다른 것은 무엇입니까?" where all 4 choices share the same register & length and only exact passage logic distinguishes the answer.',
     '- All 4 choices MUST be grammatically valid Korean.',
   ].join('\n'),
+  extra_hard: [
+    'DIFFICULTY = EXTRA HARD (TOPIK Level 4-5 / Advanced Trap & Nuance Tier):',
+    '- Craft a 3-4 sentence dense workplace policy, safety notice, or multi-turn reasoning dialogue using upper-intermediate grammar (-는 데 반해, -을 뿐만 아니라, -기 마련이다, -는 한, -다 보니, 다만, 반면, 불구하고).',
+    '- For blank/grammar: MANDATORY mid-clause logical pivot slot where 2+ choices feel tempting grammatically and only global discourse logic reveals the single answer. STRICTLY FORBID sentence-final "... --------습니다." blanks.',
+    '- For reading/listening: test hidden exceptions, conditional reversals, or "다음 글의 내용과 다른 것은 무엇입니까?" using paraphrased choices of matching length and register.',
+    '- Keep all 4 choices natural Korean and place the correct answer variably across options 1-4.',
+  ].join('\n'),
 };
 
 export const EXAM_PATTERN_BLUEPRINTS: readonly string[] = [
@@ -70,16 +79,17 @@ export const EXAM_PATTERN_BLUEPRINTS: readonly string[] = [
 ];
 
 export function pickExamPatternBlueprint(skill: ExamSkill, level: BrainLevel, seed = 0): string {
-  const index = Math.abs(seed + skill.length * 7 + (level === 'hard' ? 2 : level === 'medium' ? 1 : 0)) % EXAM_PATTERN_BLUEPRINTS.length;
+  const levelOffset = level === 'extra_hard' ? 3 : level === 'hard' ? 2 : level === 'medium' ? 1 : 0;
+  const index = Math.abs(seed + skill.length * 7 + levelOffset) % EXAM_PATTERN_BLUEPRINTS.length;
   return EXAM_PATTERN_BLUEPRINTS[index];
 }
 
 export const GOLDEN_EXAMPLES: Record<ExamSkill, string> = {
-  vocab: '{"type":"vocab","title":"다음 단어와 비슷한 말은 무엇입니까?","question_text":"소화기 안전핀을 먼저 <u>제거한</u> 후에 손잡이를 힘껏 누르십시오.","options":[{"id":1,"text":"뺀"},{"id":2,"text":"꽂은"},{"id":3,"text":"숨긴"},{"id":4,"text":"잠근"}],"correct_option":1,"correct_answer":"뺀","explanation_mm":"제거하다 (ဖယ်ရှားသည်) သည် 빼다 (ဆွဲထုတ်သည်) နှင့် အဓိပ္ပာယ်တူသည်။"}',
-  grammar: '{"type":"grammar","title":"빈칸에 들어갈 가장 알맞은 것을 고르십시오.","question_text":"어젯밤에 갑자기 비가 -------- 오늘 현장 공사는 잠시 연기하기로 했습니다.","options":[{"id":1,"text":"오는 바람에"},{"id":2,"text":"오는 대신에"},{"id":3,"text":"오기 때문에"},{"id":4,"text":"오지 않도록"}],"correct_option":1,"correct_answer":"오는 바람에","explanation_mm":"မမျှော်လင့်ဘဲ မိုးရွာသည့်အတွက်ကြောင့် (-는 바람에) အလုပ်ရွှေ့ဆိုင်းရသည်။"}',
-  blank: '{"type":"blank","title":"빈칸에 들어갈 가장 알맞은 것을 고르십시오.","question_text":"작업 중 기계에 이상이 생기면 직접 수리하지 말고 -------- 즉시 전원을 차단한 뒤 반장님께 보고해야 합니다.","options":[{"id":1,"text":"반드시"},{"id":2,"text":"방금"},{"id":3,"text":"아마"},{"id":4,"text":"거의"}],"correct_option":1,"correct_answer":"반드시","explanation_mm":"မတော်တဆမှုကာကွယ်ရန် ချက်ချင်းမီးပိတ်ပြီး မဖြစ်မနေ (반드시) သတင်းပို့ရမည်။"}',
-  reading: '{"type":"reading","title":"다음 글을 읽고 내용과 다른 것을 고르십시오.","passage":"우리 공장에서는 야간 근무를 하는 직원들에게만 저녁 식사를 무료로 제공합니다. 다만 주간 근무자라도 사전에 연장 근무를 신청한 경우에는 식권을 받을 수 있습니다.","question_text":"이 글의 내용과 다른 것은 무엇입니까?","options":[{"id":1,"text":"모든 주간 근무자는 조건 없이 무료 식사를 받는다."},{"id":2,"text":"야간 근무 직원은 무료로 저녁을 먹을 수 있다."},{"id":3,"text":"주간 근무자도 연장 근무를 신청하면 식권을 받는다."},{"id":4,"text":"연장 근무 식권을 받으려면 미리 신청해야 한다."}],"correct_option":1,"correct_answer":"모든 주간 근무자는 조건 없이 무료 식사를 받는다.","explanation_mm":"နေ့ဆိုင်းသမားများသည် အချိန်ပိုကြိုတင်လျှောက်မှသာ ထမင်းလက်မှတ်ရသည်။"}',
-  listening: '{"type":"listening","title":"다음을 듣고 내용과 관계있는 것을 고르십시오.","question_text":"남자는 왜 여자의 제안을 거절했습니까?","transcript_kr":"Woman: 반장님, 이 자재를 오늘 오후에 바로 옮길까요?\\nMan: 아직 바닥 페인트가 마르지 않았으니까 내일 아침에 옮기는 게 좋겠어요.","speaker_mode":"double","options":[{"id":1,"text":"바닥 페인트가 아직 마르지 않았기 때문이다."},{"id":2,"text":"오후에 자재가 도착하지 않았기 때문이다."},{"id":3,"text":"내일 아침에 공장이 쉬기 때문이다."},{"id":4,"text":"다른 작업장에 먼저 가야 하기 때문이다."}],"correct_option":1,"correct_answer":"바닥 페인트가 아직 마르지 않았기 때문이다.","explanation_mm":"ကြမ်းခင်းဆေးမခြောက်သေးသောကြောင့် မနက်ဖြန်မှ ရွှေ့ရန် ပြောခြင်းဖြစ်သည်။"}',
+  vocab: '{"type":"vocab","title":"다음 단어와 비슷한 말은 무엇입니까?","question_text":"소화기 안전핀을 먼저 <u>제거한</u> 후에 손잡이를 힘껏 누르십시오.","options":[{"id":1,"text":"꽂은"},{"id":2,"text":"뺀"},{"id":3,"text":"숨긴"},{"id":4,"text":"잠근"}],"correct_option":2,"correct_answer":"뺀","explanation_mm":"제거하다 (ဖယ်ရှားသည်) သည် 빼다 (ဆွဲထုတ်သည်) နှင့် အဓိပ္ပာယ်တူသည်။"}',
+  grammar: '{"type":"grammar","title":"빈칸에 들어갈 가장 알맞은 것을 고르십시오.","question_text":"어젯밤에 갑자기 비가 -------- 오늘 현장 공사는 잠시 연기하기로 했습니다.","options":[{"id":1,"text":"오는 대신에"},{"id":2,"text":"오기 때문에"},{"id":3,"text":"오는 바람에"},{"id":4,"text":"오지 않도록"}],"correct_option":3,"correct_answer":"오는 바람에","explanation_mm":"မမျှော်လင့်ဘဲ မိုးရွာသည့်အတွက်ကြောင့် (-는 바람에) အလုပ်ရွှေ့ဆိုင်းရသည်။"}',
+  blank: '{"type":"blank","title":"빈칸에 들어갈 가장 알맞은 것을 고르십시오.","question_text":"작업 중 기계에 이상이 생기면 직접 수리하지 말고 -------- 즉시 전원을 차단한 뒤 반장님께 보고해야 합니다.","options":[{"id":1,"text":"방금"},{"id":2,"text":"아마"},{"id":3,"text":"거의"},{"id":4,"text":"반드시"}],"correct_option":4,"correct_answer":"반드시","explanation_mm":"မတော်တဆမှုကာကွယ်ရန် ချက်ချင်းမီးပိတ်ပြီး မဖြစ်မနေ (반드시) သတင်းပို့ရမည်။"}',
+  reading: '{"type":"reading","title":"다음 글을 읽고 내용과 다른 것을 고르십시오.","passage":"우리 공장에서는 야간 근무를 하는 직원들에게만 저녁 식사를 무료로 제공합니다. 다만 주간 근무자라도 사전에 연장 근무를 신청한 경우에는 식권을 받을 수 있습니다.","question_text":"이 글의 내용과 다른 것은 무엇입니까?","options":[{"id":1,"text":"야간 근무 직원은 무료로 저녁을 먹을 수 있다."},{"id":2,"text":"모든 주간 근무자는 조건 없이 무료 식사를 받는다."},{"id":3,"text":"주간 근무자도 연장 근무를 신청하면 식권을 받는다."},{"id":4,"text":"연장 근무 식권을 받으려면 미리 신청해야 한다."}],"correct_option":2,"correct_answer":"모든 주간 근무자는 조건 없이 무료 식사를 받는다.","explanation_mm":"နေ့ဆိုင်းသမားများသည် အချိန်ပိုကြိုတင်လျှောက်မှသာ ထမင်းလက်မှတ်ရသည်။"}',
+  listening: '{"type":"listening","title":"다음을 듣고 내용과 관계있는 것을 고르십시오.","question_text":"남자는 왜 여자의 제안을 거절했습니까?","transcript_kr":"Woman: 반장님, 이 자재를 오늘 오후에 바로 옮길까요?\\nMan: 아직 바닥 페인트가 마르지 않았으니까 내일 아침에 옮기는 게 좋겠어요.","speaker_mode":"double","options":[{"id":1,"text":"오후에 자재가 도착하지 않았기 때문이다."},{"id":2,"text":"내일 아침에 공장이 쉬기 때문이다."},{"id":3,"text":"바닥 페인트가 아직 마르지 않았기 때문이다."},{"id":4,"text":"다른 작업장에 먼저 가야 하기 때문이다."}],"correct_option":3,"correct_answer":"바닥 페인트가 아직 마르지 않았기 때문이다.","explanation_mm":"ကြမ်းခင်းဆေးမခြောက်သေးသောကြောင့် မနက်ဖြန်မှ ရွှေ့ရန် ပြောခြင်းဖြစ်သည်။"}',
 };
 
 export function computeSimpleSourceHash(text: string): string {
@@ -320,6 +330,45 @@ function normalizeChoiceText(value: unknown): string {
   return String(value ?? '').replace(/^[①②③④1-4][.)\s-]*/, '').replace(/\s+/g, ' ').trim();
 }
 
+export function shuffleQuestionOptions<T extends Record<string, any>>(item: T, randomFn: () => number = Math.random): T {
+  if (!item || typeof item !== 'object' || !Array.isArray(item.options) || item.options.length !== 4) {
+    return item;
+  }
+  const normalizedOptions = item.options.map((opt: any, index: number) => ({
+    id: index + 1,
+    text: normalizeChoiceText(typeof opt === 'object' ? opt?.text : opt),
+  }));
+  const rawOptionNum = Number(item.correct_option ?? item.correctOption);
+  const rawAnswerText = normalizeChoiceText(item.correct_answer ?? item.correctAnswer);
+  let correctIndex = Number.isInteger(rawOptionNum) && rawOptionNum >= 1 && rawOptionNum <= 4 ? rawOptionNum - 1 : -1;
+  if (correctIndex < 0 && rawAnswerText) {
+    correctIndex = normalizedOptions.findIndex((o) => o.text.toLowerCase() === rawAnswerText.toLowerCase());
+  }
+  if (correctIndex < 0 || !normalizedOptions[correctIndex]?.text) {
+    return item;
+  }
+
+  const tagged = normalizedOptions.map((opt, idx) => ({ text: opt.text, isCorrect: idx === correctIndex }));
+  for (let i = tagged.length - 1; i > 0; i -= 1) {
+    const j = Math.max(0, Math.min(i, Math.floor(randomFn() * (i + 1))));
+    const tmp = tagged[i];
+    tagged[i] = tagged[j];
+    tagged[j] = tmp;
+  }
+
+  const nextCorrectIndex = tagged.findIndex((entry) => entry.isCorrect);
+  const shuffledOptions = tagged.map((entry, idx) => ({ id: idx + 1, text: entry.text }));
+  const nextCorrectOption = nextCorrectIndex + 1;
+  const nextCorrectAnswer = shuffledOptions[nextCorrectIndex].text;
+
+  return {
+    ...item,
+    options: shuffledOptions,
+    correct_option: nextCorrectOption,
+    correct_answer: nextCorrectAnswer,
+  };
+}
+
 export function validateExamQuestionCode(
   raw: any,
   recentFingerprints?: string[],
@@ -359,7 +408,7 @@ export function validateExamQuestionCode(
     const hasBlank = questionText.includes('--------') || String(raw.passage || '').includes('--------') || String(raw.passage || '').includes('____');
     if (!hasBlank) issues.push('Blank question must include "--------".');
   }
-  if ((type === 'blank' || type === 'grammar') && (resolvedLevel === 'medium' || resolvedLevel === 'hard')) {
+  if ((type === 'blank' || type === 'grammar') && (resolvedLevel === 'medium' || resolvedLevel === 'hard' || resolvedLevel === 'extra_hard')) {
     const lazySentenceFinalBlank = /--------\s*(?:습니다|ㅂ니다|합니다|입니다|어요|아요|해요|다)?\s*[.?!]?\s*$/;
     if (lazySentenceFinalBlank.test(questionText)) {
       issues.push('Blank must be placed mid-sentence (clause connector, collocation, or contextual phrase), not at the sentence-final ending.');
@@ -396,9 +445,16 @@ export function validateExamQuestionCode(
 
   if (issues.length > 0) return { ok: false, issues };
 
-  const correctAnswer = options[correctOption - 1].text;
+  const shuffled = shuffleQuestionOptions({
+    options,
+    correct_option: correctOption,
+    correct_answer: options[correctOption - 1].text,
+  });
+  const finalOptions = shuffled.options;
+  const finalCorrectOption = shuffled.correct_option;
+  const finalCorrectAnswer = shuffled.correct_answer;
   const rawExpl = cleanLine(raw.explanation_mm ?? raw.explanation, 200);
-  const explanation_mm = rawExpl || `အဖြေမှန်: ${correctOption}. ${correctAnswer}`;
+  const explanation_mm = rawExpl || `အဖြေမှန်: ${finalCorrectOption}. ${finalCorrectAnswer}`;
 
   return {
     ok: true,
@@ -408,9 +464,9 @@ export function validateExamQuestionCode(
       title: cleanLine(raw.title || `${type} practice`, 160),
       ...(passage ? { passage } : {}),
       question_text: questionText,
-      options,
-      correct_option: correctOption,
-      correct_answer: correctAnswer,
+      options: finalOptions,
+      correct_option: finalCorrectOption,
+      correct_answer: finalCorrectAnswer,
       explanation_mm,
       ...(transcript ? { transcript_kr: transcript } : {}),
       ...(raw.speaker_mode === 'double' || raw.speaker_mode === 'single' ? { speaker_mode: raw.speaker_mode } : {}),

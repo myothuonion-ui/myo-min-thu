@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowPathIcon, BookOpenIcon, CheckCircleIcon, PaperAirplaneIcon, SparklesIcon } from '@heroicons/react/24/solid';
+import html2canvas from 'html2canvas';
+import { ArrowPathIcon, BookOpenIcon, CheckCircleIcon, PaperAirplaneIcon, SparklesIcon, StopIcon } from '@heroicons/react/24/solid';
 import { generateFlashcardContent, type LogEntry } from '../services/geminiService';
 import { generateListeningContent } from '../services/listeningService';
 import { getChapterGenerationContext, type ChapterContextResult, type DatabaseGenerationSkill } from '../services/chapterKnowledgeService';
 import { getBrainLevel, getProviderSettings, hasConfiguredTextProvider, onAppSettingsChanged, setBrainLevel, type BrainLevel } from '../services/appSettingsService';
-import { startLibraryQuickAutoSend, startLibraryRangeAutoSend, type TelegramQuestionCounts, type TelegramQuestionType } from '../services/telegramAutomationService';
+import { sendDirectTelegramCard, type TelegramQuestionCounts, type TelegramQuestionType } from '../services/telegramAutomationService';
+import { FlashcardCanvas } from './FlashcardCanvas';
 import { StudioSelect } from './StudioSelect';
 import { buildDeterministicDigest, sliceDigestForSkill } from '../supabase/functions/_shared/exam-brain';
 import type { FlashcardContent } from '../types';
@@ -54,9 +56,42 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
     listening: 0,
   });
   const [brainLevel, setBrainLevelState] = useState<BrainLevel>(() => getBrainLevel());
+  const [rangeOutputMode, setRangeOutputMode] = useState<'template' | 'quiz'>('template');
+  const [directRenderCard, setDirectRenderCard] = useState<FlashcardContent | null>(null);
+  const [directProgress, setDirectProgress] = useState<{
+    current: number;
+    total: number;
+    sent: number;
+    failed: number;
+    statusLine: string;
+    items: Array<{ label: string; status: 'done' | 'running' | 'error'; detail?: string }>;
+  } | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const generationRun = useRef(0);
+  const directCancelRef = useRef(false);
+  const directCaptureRef = useRef<HTMLDivElement>(null);
+
+  const renderCardToPngBase64 = useCallback(async (card: FlashcardContent): Promise<string> => {
+    setDirectRenderCard(card);
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 60)));
+    });
+    try {
+      const target = (directCaptureRef.current?.firstElementChild as HTMLElement | null) || directCaptureRef.current;
+      if (!target) throw new Error('Poster canvas was not ready for rendering.');
+      const canvas = await html2canvas(target, {
+        scale: 1,
+        backgroundColor: '#cceac1',
+        useCORS: true,
+        allowTaint: true,
+        logging: false,
+      });
+      return canvas.toDataURL('image/png').split(',')[1] || '';
+    } finally {
+      setDirectRenderCard(null);
+    }
+  }, []);
 
   const loadSource = useCallback(async () => {
     setLoading(true);
@@ -132,21 +167,117 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
     setMessage('Generation cancelled. Your source choices were kept.');
   };
 
+  const generateDirectItem = useCallback(async (
+    targetChapter: number,
+    targetSkill: DatabaseGenerationSkill,
+    preferredMode: 'template' | 'quiz',
+    report?: (entry: LogEntry) => void,
+  ) => {
+    const settings = getProviderSettings();
+    if (!hasConfiguredTextProvider(settings)) throw new Error('Save an AI provider API key in Settings first.');
+    const fresh = await getChapterGenerationContext(targetChapter, targetSkill);
+    if (includeTextbook && fresh.textbookPages.length === 0) throw new Error(`Chapter ${targetChapter} has no official textbook source available.`);
+    if (includeKnowledge && fresh.items.length === 0) throw new Error(`Chapter ${targetChapter} has no verified knowledge available.`);
+
+    const freshForSkill: ChapterContextResult = { ...fresh, skill: targetSkill };
+    const source = selectedContext(freshForSkill, includeTextbook, includeKnowledge);
+    let result: FlashcardContent;
+    if (targetSkill === 'listening') {
+      result = await generateListeningContent(
+        source,
+        null,
+        settings.geminiApiKey,
+        settings.glmApiKey,
+        settings.nvidiaModel,
+        report,
+        { includeAudio: Boolean(settings.geminiApiKey?.trim()) },
+      );
+    } else {
+      result = await generateFlashcardContent(
+        source,
+        targetSkill,
+        null,
+        [],
+        settings.geminiApiKey,
+        settings.glmApiKey,
+        settings.nvidiaModel,
+        settings.cloudflareAccountId,
+        settings.cloudflareApiToken,
+        report,
+        brainLevel,
+      );
+    }
+
+    const skillLabel = skills.find((s) => s.id === targetSkill)?.label || targetSkill;
+    const caption = `Ch ${targetChapter} · ${fresh.chapter.title_ko} (${skillLabel})`;
+    const anyResult = result as any;
+    const optionsList: string[] = Array.isArray(anyResult?.options)
+      ? anyResult.options.map((opt: any) => String(typeof opt === 'object' ? opt?.text : opt || '').trim()).filter(Boolean)
+      : [];
+    const hasQuizChoices = optionsList.length >= 2 && Boolean(anyResult?.question_text);
+    const useQuizPoll = (preferredMode === 'quiz' || targetSkill === 'listening') && hasQuizChoices;
+
+    if (useQuizPoll) {
+      let correctIndex = Number(anyResult?.correct_option) - 1;
+      if (!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex >= optionsList.length) {
+        const answerText = String(anyResult?.correct_answer || '').trim().toLowerCase();
+        correctIndex = Math.max(0, optionsList.findIndex((text) => text.toLowerCase() === answerText));
+      }
+      await sendDirectTelegramCard({
+        mode: 'quiz',
+        caption,
+        audioBase64: typeof anyResult?.audio_base64 === 'string' ? anyResult.audio_base64 : undefined,
+        audioFilename: `chapter-${targetChapter}-listening.wav`,
+        questionText: String(anyResult.question_text),
+        passage: typeof anyResult?.passage === 'string' ? anyResult.passage : undefined,
+        options: optionsList,
+        correctOptionIndex: correctIndex,
+        explanation: typeof anyResult?.explanation_mm === 'string' ? anyResult.explanation_mm : undefined,
+      });
+      return;
+    }
+
+    const pngBase64 = await renderCardToPngBase64(result);
+    await sendDirectTelegramCard({
+      mode: 'photo',
+      imageBase64: pngBase64,
+      caption,
+    });
+  }, [brainLevel, includeKnowledge, includeTextbook, renderCardToPngBase64]);
+
+  const stopDirectAutoSend = () => {
+    directCancelRef.current = true;
+    setMessage('Stopping after the current question finishes…');
+  };
+
   const quickAutoSend = async () => {
     if (sendingTelegram || generating || (!includeTextbook && !includeKnowledge)) return;
+    directCancelRef.current = false;
     setSendingTelegram(true);
-    setMessage('Sending Library Template question directly to Telegram...');
+    setLogs([]);
+    setDirectProgress({
+      current: 1,
+      total: 1,
+      sent: 0,
+      failed: 0,
+      statusLine: `Ch ${chapter} · Generating…`,
+      items: [{ label: `Ch ${chapter} · ${skills.find((s) => s.id === skill)?.label}`, status: 'running' }],
+    });
+    setMessage('Generating Main Template question and sending directly to Telegram…');
     try {
-      await startLibraryQuickAutoSend({
-        chapter,
-        skill,
-        brainLevel,
-        includeTextbook,
-        includeKnowledge,
+      await generateDirectItem(chapter, skill, 'template', (entry) => addLog(entry));
+      setDirectProgress({
+        current: 1,
+        total: 1,
+        sent: 1,
+        failed: 0,
+        statusLine: 'Sent ✓',
+        items: [{ label: `Ch ${chapter} · ${skills.find((s) => s.id === skill)?.label}`, status: 'done', detail: 'Sent ✓' }],
       });
-      setMessage(`Auto-Send queued Chapter ${chapter} (${skills.find((s) => s.id === skill)?.label} · ${brainLevel.toUpperCase()}) using Original Library Template.`);
+      setMessage(`Sent Chapter ${chapter} (${skills.find((s) => s.id === skill)?.label} · ${brainLevel.replace('_', ' ').toUpperCase()}) directly to Telegram!`);
     } catch (error: any) {
-      setMessage(error?.message || 'Telegram Auto-Send failed.');
+      setDirectProgress((prev) => prev ? { ...prev, failed: 1, statusLine: error?.message || 'Failed' } : null);
+      setMessage(error?.message || 'Direct Telegram Auto-Send failed.');
     } finally {
       setSendingTelegram(false);
     }
@@ -164,20 +295,80 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
 
   const sendLibraryRange = async () => {
     if (sendingTelegram || generating || rangeTotalQuestions < 1 || (!includeTextbook && !includeKnowledge)) return;
+    directCancelRef.current = false;
     setSendingTelegram(true);
-    setMessage(`Starting Library Range Auto-Send (${rangeTotalQuestions} Q · Ch ${rangeChapterStart}–${rangeChapterEnd})…`);
+    setLogs([]);
+
+    const queue: Array<{ chapter: number; skill: DatabaseGenerationSkill }> = [];
+    for (let ch = rangeChapterStart; ch <= rangeChapterEnd; ch += 1) {
+      for (const item of skills) {
+        const n = Number(rangeCounts[item.id] || 0);
+        for (let k = 0; k < n; k += 1) {
+          queue.push({ chapter: ch, skill: item.id });
+        }
+      }
+    }
+
+    let sent = 0;
+    let failed = 0;
+    const progressItems: Array<{ label: string; status: 'done' | 'running' | 'error'; detail?: string }> = [];
+    setDirectProgress({
+      current: 0,
+      total: queue.length,
+      sent: 0,
+      failed: 0,
+      statusLine: `Starting ${queue.length} questions directly…`,
+      items: [],
+    });
+    setMessage(`Sending ${queue.length} questions directly to Telegram (Ch ${rangeChapterStart}–${rangeChapterEnd})…`);
+
     try {
-      const result = await startLibraryRangeAutoSend({
-        fromChapter: rangeChapterStart,
-        toChapter: rangeChapterEnd,
-        counts: rangeCounts,
-        brainLevel,
-        includeTextbook,
-        includeKnowledge,
-      });
-      setMessage(`Auto-Send queued (${result.run.requestedCount || rangeTotalQuestions} Q · Ch ${rangeChapterStart}–${rangeChapterEnd} · ${brainLevel.toUpperCase()} · Original Library Poster).`);
-    } catch (error: any) {
-      setMessage(error?.message || 'Library Range Auto-Send failed.');
+      for (let idx = 0; idx < queue.length; idx += 1) {
+        if (directCancelRef.current) break;
+        const job = queue[idx];
+        const skillLabel = skills.find((s) => s.id === job.skill)?.label || job.skill;
+        const label = `Ch ${job.chapter} · ${skillLabel}`;
+        const rowIndex = progressItems.length;
+        progressItems.push({ label, status: 'running', detail: 'Generating…' });
+        setDirectProgress({
+          current: idx + 1,
+          total: queue.length,
+          sent,
+          failed,
+          statusLine: `${idx + 1}/${queue.length} Generating ${label}…`,
+          items: [...progressItems],
+        });
+
+        try {
+          await generateDirectItem(job.chapter, job.skill, rangeOutputMode);
+          sent += 1;
+          progressItems[rowIndex] = { label, status: 'done', detail: 'Sent ✓' };
+        } catch (err: any) {
+          failed += 1;
+          progressItems[rowIndex] = { label, status: 'error', detail: err?.message || 'Failed' };
+        }
+
+        setDirectProgress({
+          current: idx + 1,
+          total: queue.length,
+          sent,
+          failed,
+          statusLine: `${idx + 1}/${queue.length} (${sent} sent${failed ? ` · ${failed} failed` : ''})`,
+          items: [...progressItems],
+        });
+
+        if (idx + 1 < queue.length && !directCancelRef.current) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+        }
+      }
+
+      if (directCancelRef.current) {
+        setMessage(`Stopped Range Auto-Send: ${sent} sent, ${failed} failed.`);
+      } else if (failed > 0 && sent === 0) {
+        setMessage(progressItems.find((i) => i.status === 'error')?.detail || 'Library Range Auto-Send failed.');
+      } else {
+        setMessage(`Direct Range Auto-Send finished: ${sent}/${queue.length} sent to Telegram${failed ? ` (${failed} failed)` : ''}!`);
+      }
     } finally {
       setSendingTelegram(false);
     }
@@ -243,14 +434,14 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
             <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">Brain Level</span>
             <div className="ink-brain-pill" role="group" aria-label="Library Brain Level">
-              {(['normal', 'medium', 'hard'] as const).map((lvl) => (
+              {(['normal', 'medium', 'hard', 'extra_hard'] as const).map((lvl) => (
                 <button
                   key={lvl}
                   type="button"
                   onClick={() => setBrainLevelState(setBrainLevel(lvl))}
                   className={`ink-brain-btn ${brainLevel === lvl ? 'is-active' : ''}`}
                 >
-                  {lvl === 'normal' ? 'Normal' : lvl === 'medium' ? 'Medium' : 'Hard'}
+                  {lvl === 'normal' ? 'Normal' : lvl === 'medium' ? 'Medium' : lvl === 'hard' ? 'Hard' : 'Extra Hard'}
                 </button>
               ))}
             </div>
@@ -304,16 +495,35 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
             <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">Brain Level</span>
             <div className="ink-brain-pill" role="group" aria-label="Range Brain Level">
-              {(['normal', 'medium', 'hard'] as const).map((lvl) => (
+              {(['normal', 'medium', 'hard', 'extra_hard'] as const).map((lvl) => (
                 <button
                   key={lvl}
                   type="button"
                   onClick={() => setBrainLevelState(setBrainLevel(lvl))}
                   className={`ink-brain-btn ${brainLevel === lvl ? 'is-active' : ''}`}
                 >
-                  {lvl === 'normal' ? 'Normal' : lvl === 'medium' ? 'Medium' : 'Hard'}
+                  {lvl === 'normal' ? 'Normal' : lvl === 'medium' ? 'Medium' : lvl === 'hard' ? 'Hard' : 'Extra Hard'}
                 </button>
               ))}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+            <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">Telegram Style</span>
+            <div className="ink-brain-pill" role="group" aria-label="Range Telegram Style">
+              <button
+                type="button"
+                onClick={() => setRangeOutputMode('template')}
+                className={`ink-brain-btn ${rangeOutputMode === 'template' ? 'is-active' : ''}`}
+              >
+                Main Template
+              </button>
+              <button
+                type="button"
+                onClick={() => setRangeOutputMode('quiz')}
+                className={`ink-brain-btn ${rangeOutputMode === 'quiz' ? 'is-active' : ''}`}
+              >
+                Quiz Poll
+              </button>
             </div>
           </div>
         </section>
@@ -344,23 +554,63 @@ export const DatabaseSourcePanel: React.FC<{ embedded?: boolean }> = ({ embedded
         <div className="mt-4 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#b9dbc4] bg-[#e3f1e7] px-3.5 py-2.5 text-xs font-extrabold text-[#1c604e]">
             <span>Ch {rangeChapterStart}–{rangeChapterEnd} ({rangeChapterCount} Ch) × {rangePerChapter} Q = {rangeTotalQuestions} Questions</span>
-            <span>Original Library Poster · 1-by-1</span>
+            <span>{rangeOutputMode === 'quiz' ? 'Telegram Quiz Poll' : 'Main Template · No Answer'} · 1-by-1</span>
           </div>
-          <button
-            type="button"
-            onClick={() => void sendLibraryRange()}
-            disabled={sendingTelegram || generating || rangeTotalQuestions < 1 || (!includeTextbook && !includeKnowledge)}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#277b62] px-5 py-4 text-sm font-extrabold text-white shadow-sm disabled:bg-slate-300"
-          >
-            <PaperAirplaneIcon className="h-5 w-5" />
-            {sendingTelegram ? 'Auto-Sending Range…' : `Start Library Auto-Send (${rangeTotalQuestions} Q · Back-to-Back)`}
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => void sendLibraryRange()}
+              disabled={sendingTelegram || generating || rangeTotalQuestions < 1 || (!includeTextbook && !includeKnowledge)}
+              className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#277b62] px-5 py-4 text-sm font-extrabold text-white shadow-sm disabled:bg-slate-300"
+            >
+              <PaperAirplaneIcon className="h-5 w-5" />
+              {sendingTelegram ? (directProgress?.statusLine || 'Auto-Sending Range…') : `Direct Auto-Send (${rangeTotalQuestions} Q · 1-by-1)`}
+            </button>
+            {sendingTelegram && (
+              <button
+                type="button"
+                onClick={stopDirectAutoSend}
+                className="flex items-center justify-center gap-1.5 rounded-2xl bg-rose-600 px-4 py-4 text-sm font-extrabold text-white shadow-sm"
+              >
+                <StopIcon className="h-5 w-5" />
+                Stop
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {directProgress && (
+        <div className="mt-4 rounded-2xl border border-[#b9dbc4] bg-white p-3.5 shadow-sm">
+          <div className="flex items-center justify-between text-xs font-black text-[#163b38]">
+            <span>Direct Send Progress · {directProgress.statusLine}</span>
+            <span>{directProgress.sent}/{directProgress.total} Sent</span>
+          </div>
+          {directProgress.items.length > 0 && (
+            <div className="mt-2 max-h-40 space-y-1.5 overflow-y-auto">
+              {directProgress.items.slice(-8).map((item, idx) => (
+                <div key={`${item.label}-${idx}`} className="flex items-center justify-between gap-2 rounded-xl bg-[#f5f7f3] px-3 py-1.5 text-xs font-bold text-slate-700">
+                  <span className="truncate">{item.label}</span>
+                  <span className={item.status === 'done' ? 'text-[#277b62]' : item.status === 'error' ? 'text-rose-600' : 'text-amber-600'}>
+                    {item.detail || (item.status === 'done' ? 'Sent ✓' : item.status === 'running' ? 'Sending…' : 'Failed')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
       {logs.length > 0 && <div className="mt-4 grid gap-2 sm:grid-cols-2">{logs.map((log) => <div key={log.step} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600"><span className="mr-2 text-[#277b62]">{log.status === 'done' ? '✓' : '•'}</span>{log.step}<span className="ml-2 text-xs text-slate-400">{log.model}</span></div>)}</div>}
-      {message && <div className={`mt-4 rounded-xl px-4 py-3 text-sm font-bold ${/queued|sending/i.test(message) && !/fail|error|unable|required/i.test(message) ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>{message}{message.toLowerCase().includes('login required') && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'account' }))} className="mt-3 block rounded-lg bg-white px-3 py-2 text-xs font-extrabold text-rose-700">Open Settings & Sign In</button>}</div>}
+      {message && <div className={`mt-4 rounded-xl px-4 py-3 text-sm font-bold ${/queued|sending|sent|finished/i.test(message) && !/fail|error|unable|required/i.test(message) ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>{message}{message.toLowerCase().includes('login required') && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('topik:open-settings', { detail: 'account' }))} className="mt-3 block rounded-lg bg-white px-3 py-2 text-xs font-extrabold text-rose-700">Open Settings & Sign In</button>}</div>}
       <p className="mt-4 text-center text-[11px] font-semibold text-slate-500">The generated question opens in Create for editing before card render, database save, or export.</p>
+      {directRenderCard && (
+        <div aria-hidden="true" style={{ position: 'fixed', top: 0, left: '-5000px', pointerEvents: 'none' }}>
+          <div ref={directCaptureRef}>
+            <FlashcardCanvas data={directRenderCard} broadcast={false} />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -7,9 +7,12 @@ const {
   buildUnifiedBatchPrompt,
   normalizeBrainLevel,
   normalizedTemperatureFor,
+  shuffleQuestionOptions,
   sliceDigestForSkill,
   validateExamQuestionCode,
 } = await import('../supabase/functions/_shared/exam-brain.ts');
+const fs = await import('node:fs');
+const path = await import('node:path');
 const { renderQuestionCardSvg } = await import('../supabase/functions/_shared/telegram-card.ts');
 
 test('context harness compresses a 55k textbook chapter into a compact <= 2200-char skill slice with rolling anti-duplicate memory', () => {
@@ -145,4 +148,61 @@ test('renderQuestionCardSvg renders Original Library green 3D card with FB/TG fo
   assert.match(svg, /EPS မေးခွန်းဟောင်းများ/);
   assert.match(svg, /@epstopikmyanmarubtexam/);
   assert.doesNotMatch(svg, /explanation|ရှင်းလင်းချက်/i);
+});
+
+test('shuffleQuestionOptions distributes answers across 1-4 while keeping answer text synchronized', () => {
+  const sample = {
+    type: 'blank',
+    options: [
+      { id: 1, text: '정답' },
+      { id: 2, text: '오답A' },
+      { id: 3, text: '오답B' },
+      { id: 4, text: '오답C' },
+    ],
+    correct_option: 1,
+    correct_answer: '정답',
+  };
+  const seenPositions = new Set();
+  for (let trial = 0; trial < 40; trial += 1) {
+    let step = 0;
+    const seedVals = [((trial * 37) % 100) / 100, ((trial * 61 + 17) % 100) / 100, ((trial * 83 + 53) % 100) / 100];
+    const shuffled = shuffleQuestionOptions(sample, () => seedVals[step++ % seedVals.length]);
+    assert.equal(shuffled.options.length, 4);
+    assert.deepEqual(shuffled.options.map((o) => o.id), [1, 2, 3, 4]);
+    assert.equal(shuffled.options[shuffled.correct_option - 1].text, '정답');
+    assert.equal(shuffled.correct_answer, '정답');
+    seenPositions.add(shuffled.correct_option);
+  }
+  assert.ok(seenPositions.size >= 3, `Expected varied positions across 1-4, got ${[...seenPositions]}`);
+});
+
+test('extra_hard brain tier, rubric, and clean Main Template publishing without spoiler answers', () => {
+  assert.equal(normalizeBrainLevel('extra_hard'), 'extra_hard');
+  assert.equal(normalizeBrainLevel('Extra Hard'), 'extra_hard');
+  assert.equal(normalizedTemperatureFor('extra_hard', false), 0.38);
+  assert.ok(BRAIN_LEVEL_RUBRIC.extra_hard.includes('DIFFICULTY = EXTRA HARD'));
+  assert.ok(BRAIN_LEVEL_RUBRIC.extra_hard.includes('TOPIK Level 4-5'));
+
+  const lazyExtraHard = validateExamQuestionCode({
+    type: 'grammar',
+    question_text: '주말에는 집에서 쉬--------습니다.',
+    options: [
+      { id: 1, text: '겠' },
+      { id: 2, text: '었' },
+      { id: 3, text: '고 싶' },
+      { id: 4, text: '어 야 하' },
+    ],
+    correct_option: 1,
+    correct_answer: '겠',
+  }, undefined, 'extra_hard');
+  assert.equal(lazyExtraHard.ok, false);
+  assert.ok(lazyExtraHard.issues.some((i) => /mid-sentence/i.test(i)));
+
+  const telegramAutomationSrc = fs.readFileSync(path.resolve('supabase/functions/_shared/telegram-automation.ts'), 'utf8');
+  const templateSection = telegramAutomationSrc.slice(
+    telegramAutomationSrc.indexOf("if (outputMode === 'template') {"),
+    telegramAutomationSrc.indexOf("if (item.type === 'listening') {"),
+  );
+  assert.ok(!templateSection.includes('tg-spoiler'), 'Main Template Telegram photo send must not include spoiler answers');
+  assert.ok(!templateSection.includes('အဖြေမှန်:'), 'Main Template Telegram photo send must not include answer text');
 });

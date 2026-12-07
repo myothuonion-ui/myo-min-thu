@@ -9,6 +9,7 @@ import {
   buildUnifiedSinglePrompt,
   normalizeBrainLevel,
   normalizedTemperatureFor,
+  shuffleQuestionOptions,
   validateExamQuestionCode,
   type BrainLevel,
 } from '../supabase/functions/_shared/exam-brain';
@@ -666,9 +667,17 @@ Output ONLY the final, corrected JSON.`;
             jsonResponse = parsedRepair;
           }
         } catch {}
+        const rechecked = validateExamQuestionCode(jsonResponse, undefined, activeBrainLevel);
+        if (rechecked.ok && rechecked.normalized) {
+          jsonResponse = { ...jsonResponse, ...rechecked.normalized };
+        }
       } else if (codeCheck.ok && codeCheck.normalized) {
         jsonResponse = { ...jsonResponse, ...codeCheck.normalized };
       }
+    }
+
+    if (Array.isArray(jsonResponse?.options) && jsonResponse.options.length === 4 && !isUnifiedExamMode) {
+      jsonResponse = shuffleQuestionOptions(jsonResponse);
     }
     
     // Attach original image if Traditional mode

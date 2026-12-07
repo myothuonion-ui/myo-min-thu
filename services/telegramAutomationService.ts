@@ -36,7 +36,7 @@ export interface TelegramSchedule {
   postIntervalMinutes: number;
   maxPostsPerRun: number | null;
   daysOfWeek: number[];
-  difficulty: 'normal' | 'easy' | 'medium' | 'hard' | 'mixed';
+  difficulty: 'normal' | 'easy' | 'medium' | 'hard' | 'extra_hard' | 'mixed';
   cardStyle?: 'library' | 'studio';
   captionStyle: 'mixed' | 'friendly' | 'exam' | 'challenge';
   outputMode: TelegramOutputMode;
@@ -140,9 +140,19 @@ export interface SaveTelegramConnectionInput {
 
 const AUTOMATION_FUNCTION_URL = CONTENT_BANK_FUNCTION_URL.replace(/\/save-draft$/, '/telegram-automation');
 const BOT_STORAGE_KEY = 'eps_telegram_bot_token';
+const CHAT_STORAGE_KEY = 'eps_telegram_chat_id';
 
 export function getSavedTelegramBotToken(): string {
   try { return localStorage.getItem(BOT_STORAGE_KEY) || ''; } catch { return ''; }
+}
+export function getSavedTelegramChatId(): string {
+  try { return localStorage.getItem(CHAT_STORAGE_KEY) || ''; } catch { return ''; }
+}
+export function saveTelegramDestination(chatId: string) {
+  try {
+    const clean = chatId.trim();
+    if (clean) localStorage.setItem(CHAT_STORAGE_KEY, clean);
+  } catch {}
 }
 function connectionChanged() { window.dispatchEvent(new CustomEvent('topik:telegram-connection-changed')); }
 
@@ -223,24 +233,75 @@ async function callAutomation<T>(method: 'GET' | 'POST', body?: Record<string, u
 
 export async function getTelegramAutomationDashboard(): Promise<TelegramAutomationDashboard> {
   if (!getSavedTelegramBotToken()) return emptyDashboard();
-  return callAutomation<TelegramAutomationDashboard>('GET');
+  const dashboard = await callAutomation<TelegramAutomationDashboard>('GET');
+  const dest = dashboard?.destination || dashboard?.connection?.destination || '';
+  if (dest) saveTelegramDestination(dest);
+  return dashboard;
 }
 
 export async function saveTelegramConnection(input: SaveTelegramConnectionInput): Promise<TelegramAutomationDashboard> {
   const botToken = input.botToken.trim() || getSavedTelegramBotToken();
   if (!isTelegramBotToken(botToken)) throw new Error('Enter the Telegram Bot Token from BotFather.');
-  const connection = { ...input, botToken, chatId: input.chatId.trim() ? normalizeTelegramDestination(input.chatId) : '' };
+  const normalizedChat = input.chatId.trim() ? normalizeTelegramDestination(input.chatId) : '';
+  const connection = { ...input, botToken, chatId: normalizedChat };
   const data = await callAutomation<{ dashboard: TelegramAutomationDashboard }>('POST', {
     action: 'save_connection',
     connection,
   });
-  localStorage.setItem(BOT_STORAGE_KEY, botToken); connectionChanged();
+  localStorage.setItem(BOT_STORAGE_KEY, botToken);
+  if (normalizedChat) saveTelegramDestination(normalizedChat);
+  else if (data?.dashboard?.destination) saveTelegramDestination(data.dashboard.destination);
+  connectionChanged();
   return data.dashboard;
 }
 
 export async function disconnectTelegramConnection(): Promise<void> {
   await callAutomation('POST', { action: 'disconnect_connection' });
-  localStorage.removeItem(BOT_STORAGE_KEY); connectionChanged();
+  localStorage.removeItem(BOT_STORAGE_KEY);
+  localStorage.removeItem(CHAT_STORAGE_KEY);
+  connectionChanged();
+}
+
+export interface DirectTelegramSendInput {
+  botToken?: string;
+  chatId?: string;
+  mode: 'photo' | 'quiz';
+  imageBase64?: string;
+  caption?: string;
+  audioBase64?: string;
+  audioFilename?: string;
+  questionText?: string;
+  passage?: string;
+  options?: string[];
+  correctOptionIndex?: number;
+  explanation?: string;
+}
+
+export async function sendDirectTelegramCard(input: DirectTelegramSendInput): Promise<{ ok: boolean; messageId?: string }> {
+  const botToken = (input.botToken || getSavedTelegramBotToken()).trim();
+  if (!isTelegramBotToken(botToken)) {
+    throw new Error('Connect your Telegram Bot in Settings → Telegram first.');
+  }
+  let chatId = (input.chatId || getSavedTelegramChatId()).trim();
+  if (!chatId) {
+    const dashboard = await getTelegramAutomationDashboard().catch(() => emptyDashboard());
+    chatId = String(dashboard?.destination || dashboard?.connection?.destination || '').trim();
+    if (chatId) saveTelegramDestination(chatId);
+  }
+  if (!chatId) {
+    throw new Error('Save your Telegram Channel or Chat ID in Settings → Telegram first.');
+  }
+
+  const response = await fetch('/api/telegram-direct', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...input, botToken, chatId }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || `Telegram direct send failed (${response.status}).`);
+  }
+  return { ok: true, messageId: data?.messageId };
 }
 
 export async function saveTelegramSchedule(schedule: TelegramSchedule): Promise<TelegramSchedule> {
@@ -305,7 +366,11 @@ export async function startGeneratorAutoSend(payload: { id?: string; schedule?: 
     if (!/unknown action/i.test(String(error?.message || '')) || !payload.schedule) {
       throw error;
     }
-    const compatDifficulty = payload.schedule.difficulty === 'normal' ? 'easy' : payload.schedule.difficulty;
+    const compatDifficulty = payload.schedule.difficulty === 'normal'
+      ? 'easy'
+      : payload.schedule.difficulty === 'extra_hard'
+        ? 'hard'
+        : payload.schedule.difficulty;
     const saved = await saveTelegramSchedule({
       ...payload.schedule,
       enabled: false,
@@ -322,7 +387,7 @@ export async function startLibraryRangeAutoSend(params: {
   fromChapter: number;
   toChapter: number;
   counts: TelegramQuestionCounts;
-  brainLevel: 'normal' | 'medium' | 'hard';
+  brainLevel: 'normal' | 'medium' | 'hard' | 'extra_hard';
   includeTextbook: boolean;
   includeKnowledge: boolean;
 }): Promise<{ run: TelegramScheduleRun; schedule?: TelegramSchedule }> {
@@ -370,7 +435,7 @@ export async function startLibraryRangeAutoSend(params: {
 export async function startLibraryQuickAutoSend(params: {
   chapter: number;
   skill: TelegramQuestionType;
-  brainLevel: 'normal' | 'medium' | 'hard';
+  brainLevel: 'normal' | 'medium' | 'hard' | 'extra_hard';
   includeTextbook: boolean;
   includeKnowledge: boolean;
 }): Promise<{ run: TelegramScheduleRun; schedule?: TelegramSchedule }> {

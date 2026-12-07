@@ -5,6 +5,7 @@ import { DEFAULT_NVIDIA_MODEL, getListeningVoiceSettings, getProviderSettings } 
 import { assertValidGeneratedContent } from './generationValidationService';
 import { callTextProvider, resolveGenerationPlan, resolveProviderCredential } from './providerChatService';
 import { GEMINI_TEXT_MODELS } from '../supabase/functions/_shared/gemini-models';
+import { shuffleQuestionOptions } from '../supabase/functions/_shared/exam-brain';
 
 const TEXT_MODELS = GEMINI_TEXT_MODELS;
 const TTS_MODEL = 'gemini-3.1-flash-tts-preview';
@@ -306,6 +307,7 @@ ${LISTENING_SCHEMA}`;
 
   parsed.type = 'listening';
   parsed.options = (parsed.options || []).slice(0, 4).map((option: any, index: number) => ({ id: index + 1, text: String(option?.text ?? option ?? '') }));
+  parsed = shuffleQuestionOptions(parsed);
   assertValidGeneratedContent(parsed);
 
   if (options.includeAudio) try {

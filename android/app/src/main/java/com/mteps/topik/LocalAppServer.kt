@@ -35,6 +35,7 @@ class LocalAppServer(
                 session.method == Method.POST && session.uri == "/api/glm-chat" -> handleGlm(session)
                 session.method == Method.POST && session.uri == "/api/provider-models" -> handleProviderModels(session)
                 session.method == Method.POST && session.uri == "/api/provider-chat" -> handleProviderChat(session)
+                session.method == Method.POST && session.uri == "/api/telegram-direct" -> handleTelegramDirect(session)
                 session.method == Method.POST && session.uri == "/api/generate-image" -> handleCloudflare(session)
                 else -> serveWebAsset(session.uri)
             }
@@ -408,6 +409,112 @@ class LocalAppServer(
         }
 
         return json(502, JSONObject().put("error", lastError))
+    }
+
+    private fun handleTelegramDirect(session: IHTTPSession): Response {
+        val body = requestJson(session)
+        val botToken = body.optString("botToken").trim()
+        val chatId = body.optString("chatId").trim()
+        val mode = if (body.optString("mode") == "quiz") "quiz" else "photo"
+        if (!Regex("^\\d{6,16}:[A-Za-z0-9_-]{20,}$").matches(botToken)) {
+            return json(400, JSONObject().put("error", "Invalid Telegram Bot Token. Save your bot token in Settings → Telegram first."))
+        }
+        if (chatId.isBlank()) {
+            return json(400, JSONObject().put("error", "Missing Telegram Channel / Chat ID. Save your destination in Settings → Telegram first."))
+        }
+
+        val caption = body.optString("caption").take(1000)
+        val audioRaw = body.optString("audioBase64").replace(Regex("^data:[^;]+;base64,"), "")
+        var messageId = ""
+
+        if (audioRaw.isNotBlank()) {
+            val audioBytes = Base64.decode(audioRaw, Base64.DEFAULT)
+            val filename = body.optString("audioFilename").ifBlank { "eps-topik-listening.wav" }
+            val audioMulti = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("chat_id", chatId)
+                .apply { if (caption.isNotBlank()) addFormDataPart("caption", caption) }
+                .addFormDataPart("document", filename, audioBytes.toRequestBody("audio/wav".toMediaType()))
+                .build()
+            val req = Request.Builder().url("https://api.telegram.org/bot$botToken/sendDocument").post(audioMulti).build()
+            http.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val parsed = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                if (!resp.isSuccessful || !parsed.optBoolean("ok", true)) {
+                    return json(resp.code.coerceAtLeast(400), JSONObject().put("error", parsed.optString("description").ifBlank { "Telegram sendDocument failed (${resp.code})" }))
+                }
+                messageId = parsed.optJSONObject("result")?.optString("message_id").orEmpty()
+            }
+        }
+
+        if (mode == "quiz") {
+            val question = body.optString("questionText").trim().take(300)
+            val passage = body.optString("passage").trim()
+            val rawOptions = body.optJSONArray("options") ?: JSONArray()
+            if (question.isBlank() || rawOptions.length() < 2) {
+                return json(400, JSONObject().put("error", "Quiz poll requires a question and at least 2 options."))
+            }
+            val optionsArray = JSONArray()
+            val limit = minOf(4, rawOptions.length())
+            for (i in 0 until limit) {
+                optionsArray.put(JSONObject().put("text", rawOptions.optString(i).trim().take(100)))
+            }
+            val correctIdx = body.optInt("correctOptionIndex", 0).coerceIn(0, limit - 1)
+            val description = buildString {
+                if (caption.isNotBlank()) append(caption)
+                if (passage.isNotBlank()) {
+                    if (isNotEmpty()) append("\n\n")
+                    append(passage)
+                }
+            }.trim().take(1024)
+
+            val payload = JSONObject()
+                .put("chat_id", chatId)
+                .put("question", question)
+                .put("options", optionsArray)
+                .put("type", "quiz")
+                .put("correct_option_ids", JSONArray().put(correctIdx))
+                .put("is_anonymous", true)
+            if (description.isNotBlank()) payload.put("description", description)
+            val explanation = body.optString("explanation").trim().take(200)
+            if (explanation.isNotBlank()) payload.put("explanation", explanation)
+
+            val req = Request.Builder()
+                .url("https://api.telegram.org/bot$botToken/sendPoll")
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val parsed = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                if (!resp.isSuccessful || !parsed.optBoolean("ok", true)) {
+                    return json(resp.code.coerceAtLeast(400), JSONObject().put("error", parsed.optString("description").ifBlank { "Telegram sendPoll failed (${resp.code})" }))
+                }
+                val pollMsgId = parsed.optJSONObject("result")?.optString("message_id").orEmpty()
+                if (pollMsgId.isNotBlank()) messageId = pollMsgId
+            }
+            return json(200, JSONObject().put("ok", true).put("messageId", messageId))
+        }
+
+        val imageRaw = body.optString("imageBase64").replace(Regex("^data:[^;]+;base64,"), "")
+        if (imageRaw.isBlank()) {
+            return json(400, JSONObject().put("error", "Missing imageBase64 for Main Template photo send."))
+        }
+        val imageBytes = Base64.decode(imageRaw, Base64.DEFAULT)
+        val photoMulti = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("chat_id", chatId)
+            .apply { if (caption.isNotBlank() && audioRaw.isBlank()) addFormDataPart("caption", caption) }
+            .addFormDataPart("photo", "eps-topik.png", imageBytes.toRequestBody("image/png".toMediaType()))
+            .build()
+        val photoReq = Request.Builder().url("https://api.telegram.org/bot$botToken/sendPhoto").post(photoMulti).build()
+        http.newCall(photoReq).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            val parsed = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+            if (!resp.isSuccessful || !parsed.optBoolean("ok", true)) {
+                return json(resp.code.coerceAtLeast(400), JSONObject().put("error", parsed.optString("description").ifBlank { "Telegram sendPhoto failed (${resp.code})" }))
+            }
+            val photoMsgId = parsed.optJSONObject("result")?.optString("message_id").orEmpty()
+            if (photoMsgId.isNotBlank()) messageId = photoMsgId
+        }
+        return json(200, JSONObject().put("ok", true).put("messageId", messageId))
     }
 
     private fun serveWebAsset(rawUri: String): Response {

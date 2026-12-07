@@ -13,9 +13,7 @@ import {
   PlusIcon,
   TrashIcon,
 } from '@heroicons/react/24/solid';
-import { StudioDesignEditor } from './StudioDesignEditor';
 import { StudioSelect } from './StudioSelect';
-import { normalizeStudioSettings } from '../supabase/functions/_shared/studio-layout';
 import { getProviderSettings, hasConfiguredTextProvider, onAppSettingsChanged } from '../services/appSettingsService';
 import {
   TELEGRAM_QUESTION_TYPES,
@@ -317,12 +315,36 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all' | 'plan' | 'con
     setBusy('save');
     setMessage(null);
     try {
-      const saved = await saveTelegramSchedule(draft);
-      setDraft({ includeTextbook: true, includeKnowledge: true, ...saved });
+      const saved = await saveTelegramSchedule({ ...draft, cardStyle: 'library' });
+      setDraft({ includeTextbook: true, includeKnowledge: true, cardStyle: 'library', ...saved });
       await refresh(saved.id);
       setMessage('Schedule saved. Supabase will run it even while the app is closed.');
     } catch (error: any) {
       setMessage(error?.message || 'Schedule save failed.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const toggleScheduleEnabled = async (schedule: TelegramSchedule) => {
+    if (!schedule.id) return;
+    setBusy(`toggle:${schedule.id}`);
+    setMessage(null);
+    try {
+      const saved = await saveTelegramSchedule({
+        ...schedule,
+        includeTextbook: schedule.includeTextbook !== false,
+        includeKnowledge: schedule.includeKnowledge !== false,
+        cardStyle: 'library',
+        enabled: !schedule.enabled,
+      });
+      if (draft.id === schedule.id) {
+        setDraft({ includeTextbook: true, includeKnowledge: true, cardStyle: 'library', ...saved });
+      }
+      await refresh(draft.id || saved.id);
+      setMessage(saved.enabled ? `"${saved.name}" turned ON.` : `"${saved.name}" turned OFF.`);
+    } catch (error: any) {
+      setMessage(error?.message || 'Unable to toggle schedule.');
     } finally {
       setBusy(null);
     }
@@ -352,7 +374,7 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all' | 'plan' | 'con
     setBusy('autosend');
     setMessage('Starting Generator Auto-Send in the cloud (back-to-back, no gap)…');
     try {
-      const result = await startGeneratorAutoSend({ schedule: draft });
+      const result = await startGeneratorAutoSend({ schedule: { ...draft, cardStyle: 'library' } });
       if (result.schedule) setDraft({ includeTextbook: true, includeKnowledge: true, ...result.schedule });
       await refresh(result.schedule?.id || draft.id);
       setMessage(`Auto-Send started (${result.run.requestedCount} questions, back-to-back). You can close the app — Supabase will keep generating and posting to your Telegram channel.`);
@@ -460,13 +482,31 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all' | 'plan' | 'con
             <div className="grid gap-2 sm:grid-cols-2">
               {dashboard!.schedules.map((schedule) => {
                 const run = schedule.id ? recentRunBySchedule.get(schedule.id) : undefined;
+                const toggling = busy === `toggle:${schedule.id}`;
                 return (
-                  <button key={schedule.id} type="button" onClick={() => setDraft({ includeTextbook: true, includeKnowledge: true, ...schedule })} className={`rounded-2xl border p-3 text-left ${draft.id === schedule.id ? 'border-sky-400 bg-sky-50' : 'border-slate-200 bg-white'}`}>
-                    <div className="flex items-center justify-between gap-2"><span className="truncate text-sm font-black text-slate-900">{schedule.name}</span><span className={`rounded-full px-2 py-1 text-[10px] font-black ${schedule.enabled ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{schedule.enabled ? 'ON' : 'OFF'}</span></div>
-                    <div className="mt-1 text-[11px] font-semibold text-slate-500">{(schedule.postTimes?.length ? schedule.postTimes : [schedule.localTime]).join(', ')} · {schedule.timezone} · {schedule.chapterPlans.length} selected</div>
-                    <div className="mt-1 text-[10px] font-bold text-slate-500">{strategyLabels[schedule.chapterStrategy]}{schedule.chapterStrategy === 'all' ? '' : ` · ${schedule.chaptersPerRun}/run`}</div>
-                    {run && <div className="mt-1 text-[10px] font-bold text-slate-500">Last: {run.status} · {runSummary(run)}</div>}
-                  </button>
+                  <div key={schedule.id} className={`flex items-center justify-between gap-3 rounded-2xl border p-3 ${draft.id === schedule.id ? 'border-[#277b62] bg-[#e3f1e7]/40' : 'border-slate-200 bg-white'}`}>
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ includeTextbook: true, includeKnowledge: true, cardStyle: 'library', ...schedule })}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="truncate text-sm font-black text-slate-900">{schedule.name}</div>
+                      <div className="mt-1 text-[11px] font-semibold text-slate-500">{(schedule.postTimes?.length ? schedule.postTimes : [schedule.localTime]).join(', ')} · {schedule.timezone} · {schedule.chapterPlans.length} selected</div>
+                      <div className="mt-1 text-[10px] font-bold text-slate-500">{strategyLabels[schedule.chapterStrategy]}{schedule.chapterStrategy === 'all' ? '' : ` · ${schedule.chaptersPerRun}/run`}</div>
+                      {run && <div className="mt-1 text-[10px] font-bold text-slate-500">Last: {run.status} · {runSummary(run)}</div>}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Toggle ${schedule.name}`}
+                      aria-pressed={schedule.enabled}
+                      disabled={toggling}
+                      onClick={() => void toggleScheduleEnabled(schedule)}
+                      className={`flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-black transition ${schedule.enabled ? 'bg-[#277b62] text-white' : 'bg-slate-200 text-slate-600'}`}
+                    >
+                      <span className={`inline-block h-2 w-2 rounded-full ${schedule.enabled ? 'bg-white' : 'bg-slate-400'}`} />
+                      {toggling ? '…' : schedule.enabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
                 );
               })}
             </div>
@@ -513,14 +553,17 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all' | 'plan' | 'con
           </div>
           <div className="mt-2 flex gap-2"><button type="button" onClick={addOneChapter} className="flex flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-extrabold text-slate-700"><PlusIcon className="h-4 w-4" /> Add one</button><button type="button" onClick={() => addRange(true)} className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-extrabold text-slate-700">Select all 1–60</button></div>
 
-          <div className="mt-4 rounded-2xl bg-slate-50 p-3">
-            <div className="text-sm font-black text-slate-900">2. Chapters used each run</div>
+          <details className="mt-4 rounded-2xl bg-slate-50 p-3">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-black text-slate-900">
+              <span>2. Chapters used each run</span>
+              <span className="text-xs font-bold text-sky-700">{strategyLabels[draft.chapterStrategy]} ▾</span>
+            </summary>
             <div className="mt-2 grid grid-cols-2 gap-2">
               <div><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">Order</span><StudioSelect ariaLabel="Order" value={draft.chapterStrategy} onChange={(val) => setDraft((current) => ({ ...current, chapterStrategy: val as TelegramSchedule['chapterStrategy'] }))} options={[{ value: 'sequential', label: 'Sequential rotation' }, { value: 'random', label: 'Random chapters' }, { value: 'all', label: 'All selected every run' }]} /></div>
               <label className={draft.chapterStrategy === 'all' ? 'opacity-50' : ''}><span className="mb-1 block text-[10px] font-black uppercase text-slate-500">Chapters per run</span><EditableNumberInput type="number" min={1} max={60} disabled={draft.chapterStrategy === 'all'} value={draft.chaptersPerRun} onChange={(event) => setDraft((current) => ({ ...current, chaptersPerRun: positiveInteger(event.target.value) }))} className={inputClass} /></label>
             </div>
             <div className="mt-2 text-[11px] font-semibold text-slate-600">Next run uses <b>{chaptersThisRun}</b> chapter(s). Sequential continues from the next chapter on the following run; Random chooses a new set.</div>
-          </div>
+          </details>
 
           <div className="mt-4 rounded-2xl border border-sky-100 bg-sky-50 p-3">
             <div className="flex items-center justify-between gap-2"><div><div className="text-sm font-black text-slate-900">3. Question template</div><div className="text-[10px] font-semibold text-slate-500">New chapters use this plan. Apply it to all, then customize any chapter below.</div></div><div className="rounded-full bg-white px-2.5 py-1 text-[10px] font-black text-sky-700">{planQuestionCount(bulkPlan)} Q/chapter</div></div>
@@ -585,13 +628,11 @@ export const TelegramAutomationPanel: React.FC<{ section?: 'all' | 'plan' | 'con
           <div className="mt-2 rounded-xl bg-sky-50 px-3 py-2 text-[11px] font-semibold text-sky-800">{postsThisRun} post(s) will be queued after each start, with a {draft.postIntervalMinutes}-minute gap.</div>
           <div className="mt-3 grid grid-cols-7 gap-1">{dayChoices.map(([day, label]) => <button key={day} type="button" onClick={() => setDraft((current) => ({ ...current, daysOfWeek: current.daysOfWeek.includes(day) ? current.daysOfWeek.filter((item) => item !== day) : [...current.daysOfWeek, day] }))} className={`rounded-lg py-2 text-[10px] font-black ${draft.daysOfWeek.includes(day) ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-500'}`}>{label}</button>)}</div>
           <div className="mt-3 grid grid-cols-2 gap-2">
-            <div><span className="mb-1 block text-xs font-extrabold text-slate-600">Difficulty</span><StudioSelect ariaLabel="Difficulty" value={draft.difficulty} onChange={(val) => setDraft((current) => ({ ...current, difficulty: val as TelegramSchedule['difficulty'] }))} options={[{ value: 'mixed', label: 'Mixed' }, { value: 'normal', label: 'Normal' }, { value: 'medium', label: 'Medium' }, { value: 'hard', label: 'Hard' }]} /></div>
+            <div><span className="mb-1 block text-xs font-extrabold text-slate-600">Difficulty</span><StudioSelect ariaLabel="Difficulty" value={draft.difficulty} onChange={(val) => setDraft((current) => ({ ...current, difficulty: val as TelegramSchedule['difficulty'] }))} options={[{ value: 'mixed', label: 'Mixed' }, { value: 'normal', label: 'Normal' }, { value: 'medium', label: 'Medium' }, { value: 'hard', label: 'Hard' }, { value: 'extra_hard', label: 'Extra Hard' }]} /></div>
             <div><span className="mb-1 block text-xs font-extrabold text-slate-600">Caption style</span><StudioSelect ariaLabel="Caption style" value={draft.captionStyle} onChange={(val) => setDraft((current) => ({ ...current, captionStyle: val as TelegramSchedule['captionStyle'] }))} options={[{ value: 'mixed', label: 'Mixed' }, { value: 'friendly', label: 'Friendly' }, { value: 'exam', label: 'Exam' }, { value: 'challenge', label: 'Challenge' }]} /></div>
           </div>
-          <div className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Card template</span><StudioSelect ariaLabel="Card template" value={draft.cardStyle || 'library'} onChange={(val) => setDraft((current) => ({ ...current, cardStyle: val as 'library' | 'studio' }))} options={[{ value: 'library', label: 'Original Library Poster (No Explanation)' }, { value: 'studio', label: 'Studio Custom Album' }]} /></div>
-          <div className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Telegram post design</span><StudioSelect ariaLabel="Telegram post design" value={draft.outputMode || 'quiz'} onChange={(val) => setDraft((current) => ({ ...current, outputMode: val as TelegramSchedule['outputMode'] }))} options={[{ value: 'text', label: 'Text · question and choices' }, { value: 'template', label: 'Built-in Image' }, { value: 'auto', label: 'By question type · use choices below' }, { value: 'quiz', label: 'Telegram Quiz · tap an answer' }]} /></div>
-          <div className="mt-1 text-[11px] font-semibold text-slate-500">One question makes one post. The card image keeps its four choices; no duplicate poll is added.</div>
-          {draft.cardStyle === 'studio' && <div className="mt-4"><StudioDesignEditor value={normalizeStudioSettings(draft.studioSettings)} onChange={(studioSettings) => setDraft((current) => ({ ...current, studioSettings }))} /></div>}
+          <div className="mt-3 block"><span className="mb-1 block text-xs font-extrabold text-slate-600">Telegram post design</span><StudioSelect ariaLabel="Telegram post design" value={draft.outputMode === 'text' ? 'template' : (draft.outputMode || 'auto')} onChange={(val) => setDraft((current) => ({ ...current, cardStyle: 'library', outputMode: val as TelegramSchedule['outputMode'] }))} options={[{ value: 'template', label: 'Main Template (#cceac1 Poster · No Answer)' }, { value: 'quiz', label: 'Telegram Quiz Poll (Tap Answer)' }, { value: 'auto', label: 'Auto (Main Template + Listening Quiz)' }]} /></div>
+          <div className="mt-1 text-[11px] font-semibold text-slate-500">Main Template posts your #cceac1 poster with no answer below it; Quiz Poll lets learners tap an answer.</div>
           <label className="mt-3 flex items-center justify-between rounded-xl bg-slate-50 px-3 py-3"><span><span className="block text-sm font-black text-slate-800">Automation enabled</span><span className="block text-[11px] font-semibold text-slate-500">Runs on selected days while the app is closed.</span></span><input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft((current) => ({ ...current, enabled: event.target.checked }))} className="h-5 w-5 accent-sky-600" /></label>
         </div>
 
